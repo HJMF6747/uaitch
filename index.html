@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <!-- Só roda código do próprio app e só conversa com estes endereços. Catálogo novo precisa entrar aqui. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https://static.tvmaze.com https://*.anilist.co https://image.tmdb.org https://www.themoviedb.org https://*.wikimedia.org; connect-src 'self' https://api.tvmaze.com https://graphql.anilist.co https://api.themoviedb.org https://pt.wikipedia.org https://api.github.com https://gist.githubusercontent.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://static.tvmaze.com https://*.anilist.co https://image.tmdb.org https://www.themoviedb.org https://*.wikimedia.org; connect-src 'self' https://api.tvmaze.com https://graphql.anilist.co https://api.themoviedb.org https://pt.wikipedia.org https://api.github.com https://gist.githubusercontent.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
@@ -31,6 +31,7 @@
 <main>
 <div id="listView">
   <nav class="tabs" id="tabs" aria-label="Listas"></nav>
+  <button type="button" id="printBtn" class="wide">Achar pelo print</button>
   <div class="tools">
     <input type="search" id="filterText" placeholder="Procurar nas suas listas" aria-label="Procurar nas suas listas">
     <select id="filterType" aria-label="Tipo">
@@ -92,6 +93,20 @@
   <div id="results"></div>
   <button type="button" id="manualAdd" hidden></button>
   <button type="button" id="tmdbHint" data-tmdb>Buscar com títulos em português</button>
+</dialog>
+
+<dialog id="printDialog" aria-labelledby="printTitle">
+  <div class="dialog-head">
+    <h2 id="printTitle">Achar pelo print</h2>
+    <button type="button" class="close" data-close aria-label="Fechar">✕</button>
+  </div>
+  <button type="button" class="primary" id="printPick">Escolher prints</button>
+  <input type="file" id="printFile" accept="image/*" multiple hidden>
+  <div id="printHelp" class="stack">
+    <p>Viu uma indicação no Instagram ou no Facebook? Traga o print que eu leio o nome e procuro pro cê.</p>
+    <p class="hint">O print num sai do aparelho: só os nomes lidos vão pros catálogos. Na primeira vez, baixa um leitor de uns 8 MB.</p>
+  </div>
+  <div id="printList"></div>
 </dialog>
 
 <dialog id="tmdbDialog" aria-labelledby="tmdbTitle">
@@ -201,6 +216,7 @@
 <script src="app.js"></script>
 <script src="notify.js"></script>
 <script src="import.js"></script>
+<script src="prints.js"></script>
 <script src="sync.js"></script>
 </body>
 </html>

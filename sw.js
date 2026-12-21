@@ -2,8 +2,8 @@
 
 // Faz o app abrir sem internet. As listas não passam por aqui: ficam no localStorage.
 const PREFIX = 'uaitch-';
-const CACHE = `${PREFIX}v4`;
-const SHELL = ['./', 'style.css', 'app.js', 'import.js', 'sync.js', 'notify.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-180.png'];
+const CACHE = `${PREFIX}v5`;
+const SHELL = ['./', 'style.css', 'app.js', 'import.js', 'sync.js', 'notify.js', 'prints.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-180.png'];
 const FONTS = ['https://fonts.googleapis.com', 'https://fonts.gstatic.com'];
 
 self.addEventListener('install', (e) => {
@@ -66,10 +66,36 @@ self.addEventListener('notificationclick', (e) => {
   e.waitUntil(self.clients.matchAll({ type: 'window' }).then((all) => (all[0] ? all[0].focus() : self.clients.openWindow('./'))));
 });
 
+/* ---------- Prints ---------- */
+
+// O leitor de texto é pesado e não muda: fica num cache que as versões novas do app não apagam.
+const READER = 'leitor-uaitch-7';
+async function readerFile(request) {
+  const cache = await caches.open(READER);
+  const hit = await cache.match(request);
+  if (hit) return hit;
+  const response = await fetch(request);
+  if (response.ok) try { await cache.put(request, response.clone()); } catch { /* sem espaço: baixa de novo depois */ }
+  return response;
+}
+
+// O Compartilhar do Android entrega as imagens aqui; o prints.js pega quando a página abre.
+async function receivePrints(request) {
+  try {
+    const files = (await request.formData()).getAll('prints').filter((f) => f instanceof File && /^image\//.test(f.type) && f.size <= 30 * 1024 * 1024);
+    const box = await caches.open('prints-uaitch');
+    await Promise.all(files.slice(0, 20).map((f) => box.put(`./print-recebido-${crypto.randomUUID()}`, new Response(f, { headers: { 'Content-Type': f.type } }))));
+  } catch { /* a página avisa que não chegou nada */ }
+  return Response.redirect('./?print', 303);
+}
+
 self.addEventListener('fetch', (e) => {
+  const { origin, pathname } = new URL(e.request.url);
+  const own = origin === self.location.origin;
+  if (e.request.method === 'POST' && own && pathname.endsWith('/receber-print')) return e.respondWith(receivePrints(e.request));
   if (e.request.method !== 'GET') return;
-  const { origin } = new URL(e.request.url);
-  if (origin === self.location.origin) e.respondWith(appFile(e));
+  if (own && pathname.includes('/ocr/')) return e.respondWith(readerFile(e.request));
+  if (own) e.respondWith(appFile(e));
   else if (FONTS.includes(origin)) {
     e.respondWith(caches.match(e.request).then((hit) => hit || fromNetwork(e.request, e.request)));
   }

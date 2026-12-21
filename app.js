@@ -393,7 +393,7 @@ function tmdbResult(kind, r) {
   return {
     id: `tmdb-${kind}:${r.id}`, type: movie ? 'filme' : 'serie', title: (movie ? r.title : r.name) || r.original_title || r.original_name,
     year: Number((movie ? r.release_date : r.first_air_date)?.slice(0, 4)) || null,
-    poster: tmdbPoster(r.poster_path), about: r.overview || '', ended: movie,
+    poster: tmdbPoster(r.poster_path), about: r.overview || '', ended: movie, original: r.original_title || r.original_name,
   };
 }
 
@@ -722,6 +722,7 @@ function render() {
   if (view === 'lists') renderLists();
   else $('otherView').replaceChildren(...{ soon: soonView, diary: diaryView, stats: statsView }[view]());
   if ($('titleDialog').open) renderTitle();
+  if ($('printDialog').open) renderPrints();
   const root = document.querySelector('dialog[open]') || document;
   if (focused) [...root.querySelectorAll('[data-act]')].find((b) => b.dataset.act === focused)?.focus({ preventScroll: true });
 }
