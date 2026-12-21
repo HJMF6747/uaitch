@@ -236,7 +236,8 @@ const pending = (i) => {
   const t = i.single ? null : totals(i);
   return t ? t.total - t.seen : 0;
 };
-const hasNew = (i) => i.status === 'done' && !i.ended && pending(i) > 0;
+// Com a obra terminada só vale se havia um lugar marcado: sem ele, “Cabô” quer dizer tudo visto.
+const hasNew = (i) => i.status === 'done' && pending(i) > 0 && (!i.ended || i.ep > 0);
 
 function progressText(i) {
   if (i.single) return '';
@@ -371,9 +372,15 @@ function markRead(id, ep, total) {
   if (!i) return;
   const before = snapshot();
   const s = i.seasons[0];
-  if (total !== undefined) s.count = total;
+  if (total !== undefined) {
+    s.count = total;
+    i.ended = i.type === 'livro' || total !== null;
+  }
   const wasDone = i.status === 'done';
-  const forward = ep > i.ep;
+  // Só acertou o total: o título continua na lista em que estava.
+  const moved = ep !== i.ep;
+  if (wasDone && !moved && s.count !== null) ep = s.count;
+  const forward = moved && ep > i.ep;
   i.season = s.n;
   i.ep = s.count === null ? ep : Math.min(ep, s.count);
   if (forward && i.ep) i.history.push({ t: Date.now(), s: s.n, e: i.ep, done: false });
@@ -383,7 +390,7 @@ function markRead(id, ep, total) {
     if (forward && !wasDone) i.history.at(-1).done = true;
     return commit(wasDone ? `${i.title}: ${progressText(i)}` : `Cabô ${i.title}! Que trem bão, sô.`, before);
   }
-  if (i.ep || i.status !== 'want') i.status = 'watching';
+  if (moved && (i.ep || i.status !== 'want')) i.status = 'watching';
   commit(`${i.title}: ${progressText(i)}`, before);
 }
 
@@ -663,7 +670,7 @@ async function wikiNamed(lang, name, fits) {
   return Object.values(query?.pages || {}).sort((a, b) => a.index - b.index)
     .find((p) => same(p) && p.pageprops?.disambiguation === undefined && fits(p.extract || ''))?.extract.trim() || '';
 }
-const wikiAnime = (lang, name) => wikiNamed(lang, firstSeason(name), (text) => /anim[eé]|mang[aá]|manhwa|manhua|webtoon|light novel|アニメ|漫画/i.test(text));
+const wikiAnime = (lang, name, exact = false) => wikiNamed(lang, exact ? name : firstSeason(name), (text) => /anim[eé]|mang[aá]|manhwa|manhua|webtoon|light novel|アニメ|漫画/i.test(text));
 
 // O Wikidata guarda o número de cada título nos catálogos: leva à página certa sem adivinhar pelo nome.
 const WIKIDATA_IDS = { tvmaze: 'P8600', anilist: 'P8729', 'anilist-manga': 'P8731', openlibrary: 'P648', 'tmdb-tv': 'P4983', 'tmdb-movie': 'P4947' };
@@ -673,11 +680,13 @@ async function wikiAbout(i) {
   if (!/^\d+$/.test(ref)) return '';
   if (source === 'anilist' || source === 'anilist-manga') {
     // A página costuma ser do mangá, sem ligação com o número do anime. O nome resolve, se o texto for mesmo de anime.
-    const text = await wikiAnime(lang, i.title);
+    // No mangá o número faz parte do nome (“Kaiju No. 8”); no anime costuma ser a temporada.
+    const exact = source === 'anilist-manga';
+    const text = await wikiAnime(lang, i.title, exact);
     if (text) return text;
     const { romaji, english } = (await anilist('query($id:Int){Media(id:$id){title{romaji english}}}', { id: Number(ref) })).Media.title || {};
     for (const name of new Set([romaji, english])) {
-      const other = name && name !== i.title ? await wikiAnime(lang, name) : '';
+      const other = name && name !== i.title ? await wikiAnime(lang, name, exact) : '';
       if (other) return other;
     }
   }
@@ -868,7 +877,7 @@ function posterLink(i) {
 
 function mainAction(i) {
   const act = (label, run, primary = true) =>
-    el('button', { type: 'button', className: primary ? 'primary' : '', textContent: label, onclick: run, 'data-act': i.id });
+    el('button', { type: 'button', className: primary ? 'primary' : '', textContent: label, 'aria-label': `${label}: ${i.title}`, onclick: run, 'data-act': i.id });
   const go = isReading(i) ? 'lê' : 'vê';
   if (hasNew(i)) return act(`Voltá a ${go}`, () => setStatus(i.id, 'watching'));
   if (i.status === 'done') return act(isReading(i) ? 'Lê de novo' : 'Vê de novo', () => watchAgain(i.id), false);
@@ -884,7 +893,7 @@ function mainAction(i) {
   return b;
 }
 
-function card(i) {
+function card(i, everywhere) {
   const t = !i.single && i.status !== 'done' ? totals(i) : null;
   const text = progressText(i);
   const left = pending(i);
@@ -897,6 +906,7 @@ function card(i) {
     el('div', { className: 'body' },
       el('h3', {}, titleButton(i)),
       el('p', { className: 'meta', textContent: [TYPES[i.type], i.year, i.type === 'livro' ? i.author : '', i.where].filter(Boolean).join(', ') }),
+      everywhere ? el('p', { className: 'progress-text', textContent: `Tá em “${statusOf(i, i.status).label}”` }) : null,
       hasNew(i) ? el('p', { className: 'badge', textContent: isReading(i) ? `${left === 1 ? 'Falta' : 'Faltam'} ${amount(i, left)}` : left === 1 ? 'Saiu episódio novo' : `Saíram ${left} episódios` }) : null,
       text ? el('p', { className: 'progress-text', textContent: text }) : null,
       t && i.ep ? el('progress', { max: t.total, value: t.seen, 'aria-label': `${t.seen} de ${amount(i, t.total)}` }) : null,
@@ -1036,6 +1046,15 @@ function render() {
 
 const allTags = (list = items) => [...new Set(list.flatMap((i) => i.tags))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
 
+let covers = recall('uaitch.capas') === '1';
+
+function coverCard(i, everywhere) {
+  const t = progressText(i);
+  return el('article', { className: 'cover' }, posterLink(i),
+    el('h3', {}, titleButton(i)),
+    everywhere || t ? el('p', { className: 'meta', textContent: everywhere ? statusOf(i, i.status).label : t }) : null);
+}
+
 function setArea(key) {
   area = key;
   remember('uaitch.area', key);
@@ -1046,7 +1065,6 @@ function renderLists() {
   const mine = items.filter((i) => areaOf(i) === area);
   $('areas').replaceChildren(...Object.entries(AREAS).map(([key, a]) =>
     el('button', { type: 'button', textContent: a.label, 'aria-pressed': String(key === area), 'data-act': `area:${key}`, onclick: () => { setArea(key); render(); } })));
-  $('printBtn').hidden = area === 'read';
   if ($('filterType').dataset.area !== area) {
     $('filterType').dataset.area = area;
     $('filterType').replaceChildren(el('option', { value: '', textContent: 'Tudo' }), ...Object.entries(AREAS[area].types).map(([value, label]) => el('option', { value, textContent: label })));
@@ -1060,23 +1078,40 @@ function renderLists() {
   const tagged = tag ? mine.filter((i) => i.tags.includes(tag)) : mine;
   $('backupHint').hidden = !needsBackup();
 
+  const text = fold($('filterText').value.trim());
   $('tabs').replaceChildren(...Object.entries(names).map(([key, s]) =>
-    el('button', { type: 'button', 'aria-pressed': String(key === tab), onclick: () => { tab = key; render(); $('tabs').querySelector('[aria-pressed=true]').focus(); } },
+    el('button', { type: 'button', 'aria-pressed': String(key === tab && !text), onclick: () => { tab = key; $('filterText').value = ''; render(); $('tabs').querySelector('[aria-pressed=true]').focus(); } },
       s.label, el('span', { textContent: tagged.filter((i) => i.status === key).length }))));
 
-  const text = fold($('filterText').value.trim());
   const type = $('filterType').value;
   const inTab = tagged.filter((i) => i.status === tab);
-  const shown = inTab.filter((i) => (!type || i.type === type) && fold(i.title).includes(text));
+  // Quem procura pelo nome nem sempre lembra em que lista pôs: olha em todas, de vê e de lê.
+  const pool = !text ? inTab : type || tag ? tagged : items;
+  const shown = pool.filter((i) => (!type || i.type === type) && fold(i.title).includes(text));
+  // Nome exato primeiro, depois os que começam com o que foi digitado.
+  const rank = (i) => { const t = fold(i.title); return !text || t === text ? 0 : t.startsWith(text) ? 1 : 2; };
+  $('tools').hidden = !items.length;
+  const active = [type, tag].filter(Boolean).length;
+  $('filtersBtn').textContent = active ? `Filtros (${active})` : 'Filtros';
+  $('layoutBtn').textContent = covers ? 'Ver com detalhes' : 'Ver só as capas';
+  $('list').classList.toggle('covers', covers);
+  const count = text ? (shown.length ? `Achei ${shown.length} nas suas listas.` : 'Nada com esse nome nas suas listas.') : '';
+  if ($('listCount').textContent !== count) $('listCount').textContent = count;
   const byTitle = (a, b) => a.title.localeCompare(b.title, 'pt-BR');
-  shown.sort({
+  const order = {
     recent: (a, b) => b.updated - a.updated,
     title: byTitle,
     rating: (a, b) => b.rating - a.rating || byTitle(a, b),
-  }[$('sort').value]);
+  }[$('sort').value];
+  shown.sort((a, b) => rank(a) - rank(b) || order(a, b));
 
   if (shown.length) {
-    $('list').replaceChildren(...shown.map(card));
+    $('list').replaceChildren(...shown.map((i) => (covers ? coverCard : card)(i, Boolean(text))));
+  } else if (text) {
+    $('list').replaceChildren(el('div', { className: 'empty' },
+      el('h2', { textContent: 'Num achei esse trem não.' }),
+      el('button', { type: 'button', className: 'primary', textContent: 'Procurar no catálogo', onclick: () => { const q = $('filterText').value.trim(); openAdd(); $('query').value = q; runSearch(); } }),
+      el('button', { type: 'button', textContent: 'Limpar a procura', onclick: () => { $('filterText').value = ''; $('filterType').value = ''; $('filterTag').value = ''; render(); } })));
   } else if (inTab.length || tag) {
     $('list').replaceChildren(el('div', { className: 'empty' },
       el('h2', { textContent: 'Num achei esse trem não.' }),
@@ -1091,6 +1126,7 @@ function renderLists() {
 }
 
 let toastTimer;
+let toastEnd = 0;
 function toast(message, before, after = before) {
   const box = $('toast');
   clearTimeout(toastTimer);
@@ -1098,14 +1134,31 @@ function toast(message, before, after = before) {
   if (before) {
     box.append(el('button', {
       type: 'button', textContent: 'Desfazer',
-      onclick: () => { restore(before, after); box.hidePopover(); },
+      onclick: () => { toastEnd = 0; restore(before, after); box.hidePopover(); },
     }));
   }
   // Fora da janela aberta o botão Desfazer ficaria sem clique.
   if (box.matches(':popover-open')) box.hidePopover();
   (topDialog() || document.body).append(box);
   box.showPopover();
-  toastTimer = setTimeout(() => box.matches(':popover-open') && box.hidePopover(), before ? 7000 : 4500);
+  const time = before ? 12000 : 4500;
+  toastEnd = Date.now() + time;
+  const fade = () => {
+    // Quem está com o dedo, o mouse ou o teclado no aviso ganha mais tempo.
+    if (box.matches(':hover, :focus-within')) toastTimer = setTimeout(fade, 2000);
+    else { toastEnd = 0; if (box.matches(':popover-open')) box.hidePopover(); }
+  };
+  toastTimer = setTimeout(fade, time);
+}
+
+// Fechar a janela não pode levar o “Desfazer” embora junto.
+function keepToast(dialog) {
+  const box = $('toast');
+  if (box.parentElement !== dialog) return;
+  const live = Date.now() < toastEnd;
+  if (box.matches(':popover-open')) box.hidePopover();
+  (topDialog() || document.body).append(box);
+  if (live) box.showPopover();
 }
 
 /* ---------- Página do título ---------- */
@@ -1133,6 +1186,7 @@ async function openResult(result) {
   if (find(result.id)) return openTitle(result.id);
   titleDraft = { result, item: cleanItem({ ...result, status: 'want' }) };
   titleId = result.id;
+  part = 0;
   showTitle();
   if (!/^(tvmaze|tmdb-tv|tmdb-movie):/.test(result.id)) return;
   // Completa com temporadas, duração e onde assistir.
@@ -1145,6 +1199,7 @@ async function openResult(result) {
 }
 
 function showTitle() {
+  delete $('episodes').dataset.reading; // número digitado e não marcado não fica de uma vez pra outra
   if (aboutCache.get(aboutId(titleId))?.retry) aboutCache.delete(aboutId(titleId));
   if (!$('titleDialog').open) $('titleDialog').showModal();
   $('titleDialog').scrollTop = 0;
@@ -1243,6 +1298,10 @@ function renderReading(i) {
     markRead(i.id, Number(ep.value), all ? int(all.value, 1, null) : undefined);
   };
   for (const x of [ep, all]) if (x) x.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); mark(); } };
+  const jump = (n) => el('button', { type: 'button', textContent: n > 0 ? `+${n}` : `−${-n}`, 'aria-label': `${n > 0 ? 'Mais' : 'Menos'} ${amount(i, Math.abs(n))}`, onclick: () => {
+    const top = all ? Number(all.value) || MAX_COUNT : Number(ep.max);
+    ep.value = String(Math.max(0, Math.min(top, (Number(ep.value) || 0) + n)));
+  } });
   const note = el('p', { className: 'hint', role: 'status', textContent: book ? 'O total muda de edição pra edição. Se o seu livro for diferente, é só trocar.'
     : `Os capítulos antes desse já ficam como lidos.${fixed && total === null ? ' O catálogo num informa quantos já saíram.' : ''}` });
   box.replaceChildren(
@@ -1251,6 +1310,7 @@ function renderReading(i) {
       el('label', { className: 'field' }, book ? 'Parei na página' : 'Último capítulo lido', ep),
       all ? el('label', { className: 'field' }, book ? 'Total de páginas' : 'Total de capítulos', all) : null,
       el('button', { type: 'button', className: 'primary', textContent: 'Marcar', onclick: mark, 'data-act': 'mark' })),
+    el('div', { className: 'jumps', role: 'group', 'aria-label': 'Mudar o número' }, ...(book ? [-1, 1, 5, 10, 25] : [-1, 1, 2, 5, 10]).map(jump)),
     note);
 }
 
@@ -1335,10 +1395,13 @@ const addType = () => document.querySelector('[name=addType]:checked').value;
 
 function openAdd() {
   // Abre já no tipo da área em que a pessoa está.
-  if (areaOf(addType()) !== area) document.querySelector(`[name=addType][value=${area === 'read' ? 'manga' : 'serie'}]`).checked = true;
+  const last = recall(`uaitch.tipo.${area}`);
+  const type = ['serie', 'filme', 'anime', 'manga', 'manhwa', 'livro'].includes(last) && areaOf(last) === area ? last
+    : areaOf(addType()) === area ? addType() : area === 'read' ? 'manga' : 'serie';
+  document.querySelector(`[name=addType][value=${type}]`).checked = true;
   $('query').value = '';
   runSearch();
-  $('addDialog').showModal();
+  if (!$('addDialog').open) $('addDialog').showModal();
   $('query').focus();
 }
 
@@ -1357,8 +1420,13 @@ async function runSearch() {
   renderResults();
   $('addTitle').textContent = isReading(type) ? 'O que cê quer lê?' : 'O que cê quer vê?';
   $('tmdbHint').hidden = Boolean(tmdbKey) || isReading(type);
+  $('printBtn').hidden = isReading(type);
   $('manualAdd').hidden = !q;
   $('manualAdd').textContent = `Num achou? Pôr “${q}” na mão`;
+  if (type === 'livro' && q.length === 2) {
+    $('searchStatus').textContent = 'O catálogo de livros precisa de pelo menos 3 letras. Se o nome for curto, ponha o autor junto.';
+    return;
+  }
   if (q.length < 2) {
     $('searchStatus').textContent = type === 'livro' ? 'Digite o nome do livro. Se quiser, ponha o autor junto.' : type === 'filme' || (tmdbKey && type === 'serie') ? `Digite o nome ${type === 'filme' ? 'do filme' : 'da série'}.` : 'Digite o nome. Se num achar em português, tente o título original.';
     return;
@@ -1368,11 +1436,11 @@ async function runSearch() {
     const r = await search[type](q);
     if (run !== searchRun) return;
     found = r.filter((x) => x.title);
-    $('searchStatus').textContent = found.length ? '' : 'Num achei nada. Tente o título original ou ponha na mão.';
+    $('searchStatus').textContent = found.length ? `Achei ${found.length} título${found.length > 1 ? 's' : ''}.` : 'Num achei nada. Tente o título original ou ponha na mão.';
     renderResults();
   } catch (err) {
     if (run !== searchRun) return;
-    $('searchStatus').textContent = err.status === 401 ? 'O TMDB num aceitou sua chave. Confira em “Catálogo em português”, no fim da página.' : 'O catálogo num respondeu. Confira a internet e tente de novo, ou ponha na mão.';
+    $('searchStatus').textContent = err.status === 401 ? 'O TMDB num aceitou sua chave. Confira em Ajustes, “Catálogo em português”.' : 'O catálogo num respondeu. Confira a internet e tente de novo, ou ponha na mão.';
   }
 }
 
@@ -1390,7 +1458,11 @@ function renderResults() {
     const have = find(r.id) || (r.id.startsWith('tmdb-') && items.find((i) => i.type === r.type && i.year === r.year && fold(i.title) === fold(r.title)));
     const add = (status) => el('button', {
       type: 'button', textContent: statusOf(r, status).label, 'aria-label': `Pôr ${r.title} em ${statusOf(r, status).label}`,
-      disabled: busy.has(r.id), onclick: () => addItem(r, status),
+      disabled: busy.has(r.id), 'data-act': `add:${status}:${r.id}`,
+      onclick: async () => {
+        await addItem(r, status);
+        [...$('results').querySelectorAll('[data-act]')].find((b) => b.dataset.act === `title:${r.id}`)?.focus({ preventScroll: true });
+      },
     });
     return el('article', { className: 'result' },
       resultPoster(r, have),
@@ -1477,7 +1549,8 @@ function showSeasonPicker(i) {
   };
   if (!isCatalog(i)) {
     // No título posto na mão, a pessoa é que sabe as temporadas.
-    setControl('seasonField', el('input', { type: 'number', name: 'season', min: String(Math.min(1, i.seasons[0].n)), max: String(MAX_SEASONS), step: '1', required: true, value: String(i.season) }));
+    setControl('seasonField', el('input', { type: 'number', name: 'season', min: String(Math.min(1, i.seasons[0].n)), max: String(MAX_SEASONS), step: '1', required: true, value: String(i.season),
+      oninput: () => { form.total.value = i.seasons.find((s) => s.n === Number(form.season.value))?.count ?? ''; } }));
     return;
   }
   const known = i.seasons.some((s) => s.n === i.season) ? i.seasons : [...i.seasons, { n: i.season, count: null }].sort((a, b) => a.n - b.n);
@@ -1567,7 +1640,12 @@ function openEdit(id) {
   $('seasonField').hidden = isReading(i) || (i.type === 'anime' && isCatalog(i));
   $('totalField').hidden = isCatalog(i);
   form.total.value = currentSeason(i)?.count ?? '';
-  form.total.oninput = isReading(i) ? progressPicked : null;
+  form.total.oninput = isReading(i) ? () => {
+    // Livro terminado continua terminado: só acertou o total.
+    if (form.status.value !== 'done') return progressPicked();
+    if (form.total.value) form.ep.value = form.total.value;
+    showProgressHint();
+  } : null;
   $('editNumbers').querySelectorAll('input, select').forEach((n) => { n.disabled = i.single; });
   form.rating.value = String(i.rating);
   form.notes.value = i.notes;
@@ -1576,8 +1654,21 @@ function openEdit(id) {
   $('tagBoxes').replaceChildren(...allTags().map((t) => el('label', {}, el('input', { type: 'checkbox', name: 'tag', value: t, checked: i.tags.includes(t) }), t)));
   showRating();
   showProgressHint();
+  formStart = formNow();
   $('editDialog').showModal();
+  $('editDialog').scrollTop = 0;
 }
+
+// Como o formulário estava ao abrir. Só o que a pessoa mudou é gravado: enquanto ele está aberto,
+// pode chegar um episódio marcado em outro aparelho.
+let formStart = {};
+const formNow = () => ({
+  status: form.status.value, place: `${form.season.value}|${form.ep.value}|${form.total.value}`,
+  rating: form.rating.value, notes: form.notes.value.trim(), where: form.where.value.trim(),
+  tags: JSON.stringify([...$('tagBoxes').querySelectorAll('input:checked')].map((b) => b.value)), newTag: form.newTag.value.trim(),
+});
+const editDirty = () => JSON.stringify(formNow()) !== JSON.stringify(formStart);
+const leaveEdit = () => !editDirty() || confirm('Cê mudou alguma coisa e num salvou. Fechar assim mesmo?');
 
 form.addEventListener('submit', (e) => {
   e.preventDefault();
@@ -1585,7 +1676,9 @@ form.addEventListener('submit', (e) => {
   if (!i) return $('editDialog').close();
   const before = snapshot();
   const wasDone = i.status === 'done';
-  if (!i.single) {
+  const now = formNow();
+  const changed = (key) => now[key] !== formStart[key];
+  if (!i.single && changed('place')) {
     i.season = int(form.season.value, 0, i.season);
     i.ep = int(form.ep.value, 0, i.ep);
     if (!isCatalog(i)) {
@@ -1598,15 +1691,17 @@ form.addEventListener('submit', (e) => {
       i.ended = i.type === 'livro' || ((i.type === 'anime' || isReading(i)) && count !== null);
     }
   }
-  i.rating = Number(form.rating.value);
-  i.notes = form.notes.value.trim();
-  i.where = form.where.value.trim();
+  if (changed('rating')) i.rating = Number(now.rating);
+  if (changed('notes')) i.notes = now.notes;
+  if (changed('where')) i.where = now.where;
   const chosen = [...$('tagBoxes').querySelectorAll('input:checked')].map((b) => b.value);
   const fresh = form.newTag.value.trim();
   if (fresh) chosen.push(allTags().find((t) => fold(t) === fold(fresh)) || fresh);
-  i.tags = [...new Set(chosen)];
-  if (form.status.value === 'done' && !wasDone) finish(i);
-  else i.status = form.status.value;
+  if (changed('tags') || fresh) i.tags = [...new Set(chosen)];
+  if (changed('status')) {
+    if (now.status === 'done' && !wasDone) finish(i);
+    else i.status = now.status;
+  }
   i.updated = Date.now();
   $('editDialog').close();
   commit(`${i.title} tá salvo`, before);
@@ -1766,7 +1861,13 @@ showTmdb();
 
 $('openAdd').onclick = openAdd;
 $('query').oninput = queueSearch;
-document.querySelectorAll('[name=addType]').forEach((r) => { r.onchange = runSearch; });
+document.querySelectorAll('[name=addType]').forEach((r) => { r.onchange = () => { remember(`uaitch.tipo.${areaOf(r.value)}`, r.value); runSearch(); }; });
+$('openSettings').onclick = () => $('settingsDialog').showModal();
+$('filtersBtn').onclick = () => {
+  const open = $('tools').classList.toggle('open');
+  $('filtersBtn').setAttribute('aria-expanded', String(open));
+};
+$('layoutBtn').onclick = () => { covers = !covers; remember('uaitch.capas', covers ? '1' : ''); render(); };
 $('manualAdd').onclick = () => {
   const title = $('query').value.trim();
   if (!title) return;
@@ -1779,7 +1880,15 @@ $('manualAdd').onclick = () => {
 form.status.onchange = statusPicked;
 $('ratings').onchange = showRating;
 ['filterText', 'filterType', 'filterTag', 'sort'].forEach((id) => { $(id).oninput = render; });
-document.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => b.closest('dialog').close(); });
+document.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => { const d = b.closest('dialog'); if (d !== $('editDialog') || leaveEdit()) d.close(); }; });
+$('editDialog').addEventListener('cancel', (e) => { if (!leaveEdit()) e.preventDefault(); });
+document.querySelectorAll('dialog').forEach((d) => d.addEventListener('close', () => keepToast(d)));
+// A lista foi refeita com a janela aberta: devolve o foco pro título de onde a pessoa saiu.
+$('titleDialog').addEventListener('close', () => {
+  const now = document.activeElement;
+  if (now && now !== document.body && !$('titleDialog').contains(now)) return;
+  [...(topDialog() || document).querySelectorAll('[data-act]')].find((b) => b.dataset.act === `title:${titleId}`)?.focus({ preventScroll: true });
+});
 window.addEventListener('storage', (e) => { if (e.key === KEY) { items = load(); render(); } });
 
 /* ---------- Instalação ---------- */

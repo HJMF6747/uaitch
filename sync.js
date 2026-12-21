@@ -115,6 +115,8 @@ function showSync() {
   $('syncOff').hidden = on;
   $('syncOn').hidden = !on;
   $('syncBtn').textContent = !on ? 'Sincronizar aparelhos' : sync.error ? 'Sincronização com problema' : 'Sincronização ligada';
+  $('openSettings').classList.toggle('alert', Boolean(on && sync.error));
+  $('openSettings').setAttribute('aria-label', on && sync.error ? 'Ajustes: a sincronização tá com problema' : 'Ajustes');
   $('storageNote').textContent = on
     ? 'Suas listas ficam neste aparelho e no seu GitHub.'
     : 'Suas listas ficam só neste aparelho. Faça uma cópia de vez em quando.';

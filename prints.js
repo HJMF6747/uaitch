@@ -56,6 +56,8 @@ async function dropPrint(id) {
 
 function showPrintCount() {
   $('printBtn').textContent = prints.length ? `Prints pra resolver: ${prints.length}` : 'Achar pelo print';
+  $('printPending').hidden = !prints.length;
+  $('printPending').textContent = $('printBtn').textContent;
 }
 
 /* ---------- Imagem ---------- */
@@ -345,6 +347,9 @@ function printResult(r) {
 
 function searchByHand(name) {
   $('printDialog').close();
+  // Print só procura séries, filmes e animes.
+  setArea('watch');
+  render();
   openAdd();
   $('query').value = name;
   runSearch();
@@ -380,6 +385,7 @@ function openPrintDialog() {
 }
 
 $('printBtn').onclick = openPrintDialog;
+$('printPending').onclick = openPrintDialog;
 $('printPick').onclick = () => $('printFile').click();
 $('printFile').onchange = (e) => {
   const files = [...e.target.files];

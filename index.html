@@ -23,28 +23,36 @@
 <body>
 <header class="top">
   <h1 class="logo"><svg viewBox="0 0 20 22" aria-hidden="true"><path d="M1 1l18 10L1 21z"/></svg>Uaitch</h1>
-  <button class="primary" id="openAdd" type="button">Pôr na lista</button>
+  <div class="top-actions">
+    <button class="primary" id="openAdd" type="button">Pôr na lista</button>
+    <button class="gear" id="openSettings" type="button" aria-label="Ajustes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg></button>
+  </div>
 </header>
 
 <nav class="views" id="views" aria-label="Telas"></nav>
 
 <main>
 <div id="listView">
-  <nav class="views areas" id="areas" aria-label="Vê ou lê"></nav>
+  <nav class="areas" id="areas" aria-label="Vê ou lê"></nav>
   <nav class="tabs" id="tabs" aria-label="Listas"></nav>
-  <button type="button" id="printBtn" class="wide">Achar pelo print</button>
-  <div class="tools">
+  <button type="button" id="printPending" class="wide" hidden></button>
+  <div class="tools" id="tools">
     <input type="search" id="filterText" placeholder="Procurar nas suas listas" aria-label="Procurar nas suas listas">
+    <button type="button" id="filtersBtn" aria-expanded="false" aria-controls="filters">Filtros</button>
+    <div id="filters" class="filters">
     <select id="filterType" aria-label="Tipo">
       <option value="">Tudo</option>
     </select>
     <select id="filterTag" aria-label="Suas listas" hidden></select>
     <select id="sort" aria-label="Ordem">
-      <option value="recent">Mexidos por último</option>
+      <option value="recent">Mais recentes</option>
       <option value="title">Título, A a Z</option>
       <option value="rating">Maior nota</option>
     </select>
+    <button type="button" id="layoutBtn"></button>
+    </div>
   </div>
+  <p id="listCount" class="hint" role="status"></p>
   <div id="backupHint" class="notice" hidden>
     <p>Faz tempo que cê num guarda uma cópia das listas. Se o celular quebrar, elas vão junto.</p>
     <div class="row">
@@ -57,9 +65,13 @@
 <section id="otherView" hidden></section>
 </main>
 
-<footer>
+<dialog id="settingsDialog" aria-labelledby="settingsTitle">
+  <div class="dialog-head">
+    <h2 id="settingsTitle">Ajustes</h2>
+    <button type="button" class="close" data-close aria-label="Fechar">✕</button>
+  </div>
   <p id="storageNote"></p>
-  <div class="row">
+  <div class="settings">
     <button type="button" id="installBtn" hidden>Instalar o app</button>
     <button type="button" id="tmdbBtn" data-tmdb>Catálogo em português</button>
     <button type="button" id="syncBtn"></button>
@@ -74,7 +86,7 @@
     <p lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
     <p>Onde assistir: dados do <a href="https://www.justwatch.com/br" target="_blank" rel="noopener">JustWatch</a>, via TMDB.</p>
   </div>
-</footer>
+</dialog>
 
 <dialog id="addDialog" aria-labelledby="addTitle">
   <div class="dialog-head">
@@ -89,6 +101,7 @@
     <label><input type="radio" name="addType" value="manhwa"><span>Manhwa</span></label>
     <label><input type="radio" name="addType" value="livro"><span>Livro</span></label>
   </div>
+  <button type="button" id="printBtn" class="wide">Achar pelo print</button>
   <input type="search" id="query" placeholder="Nome do título" aria-label="Nome do título" autocomplete="off">
   <p id="searchStatus" class="hint" role="status"></p>
   <div id="results"></div>
@@ -208,7 +221,7 @@
       <label class="field sub">Criar lista nova <input type="text" name="newTag" maxlength="40" placeholder="Pra vê com a família"></label>
     </fieldset>
     <label class="field">Anotações <textarea name="notes" rows="3" maxlength="2000" placeholder="Quem indicou, o que cê achou…"></textarea></label>
-    <div class="row end">
+    <div class="row end save-row">
       <button type="button" class="danger" id="deleteBtn">Tirar da lista</button>
       <button type="submit" class="primary">Salvar</button>
     </div>
