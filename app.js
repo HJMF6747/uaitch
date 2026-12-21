@@ -2388,7 +2388,9 @@ function openShortcut() {
 }
 
 // Chamado no fim do sync.js, quando os outros arquivos já carregaram.
+let started = false;
 async function startApp() {
+  started = true;
   // Dentro da página de outra pessoa, um clique poderia ser enganado: só oferece abrir o app de verdade.
   if (window.top !== window) {
     document.body.replaceChildren(el('a', { href: location.href, target: '_blank', rel: 'noopener', textContent: 'Abrir o Uaitch' }));
@@ -2405,4 +2407,4 @@ async function startApp() {
   pokeNotices();
 }
 // Instalado, o app fica aberto por dias: confere de novo quando a pessoa volta.
-document.addEventListener('visibilitychange', () => { if (!document.hidden) startApp(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && started) startApp(); });

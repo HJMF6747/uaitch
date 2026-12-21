@@ -1,6 +1,6 @@
 'use strict';
 
-/* Traz listas de uma cópia do Uaitch ou das exportações do TV Time, Trakt, Simkl, MyAnimeList e Goodreads.
+/* Traz listas de uma cópia do Uaitch ou das exportações do TV Time, Trakt, Simkl, MyAnimeList, Goodreads e Netflix.
    Tudo é lido no aparelho; só os nomes e códigos dos títulos vão para os catálogos. */
 
 /* ---------- Leitura dos arquivos ---------- */
@@ -195,6 +195,91 @@ function readGoodreads(rows, out) {
   }
 }
 
+/* O histórico da Netflix só tem o nome inteiro e o dia: “Dark: Temporada 2: Fantasmas”, “10/03/2024”. */
+const SEASON_PART = /^(?:temporada|season|parte|part|volume|livro|book|cap[ií]tulo|chapter)\s+(\d{1,3})$/i;
+const ONE_SEASON = /^(?:miniss[ée]rie|s[ée]rie limitada|limited series|miniseries)$/i;
+
+// O dia vem no formato do país do perfil. O arquivo inteiro ajuda a saber quem é o dia e quem é o mês.
+function netflixDates(list) {
+  const cut = list.map((d) => String(d).trim().split(/\D+/).map(Number));
+  const monthFirst = !cut.some((p) => p[0] > 12 && p[0] < 32) && cut.some((p) => p[1] > 12);
+  return cut.map((p) => {
+    if (p.length < 3) return 0;
+    const [y, m, d] = p[0] > 31 ? p : monthFirst ? [p[2], p[0], p[1]] : [p[2], p[1], p[0]];
+    if (!(m >= 1 && m <= 12 && d >= 1 && d <= 31)) return 0;
+    const t = new Date(y < 100 ? 2000 + y : y, m - 1, d, 12).getTime();
+    return t > 0 ? Math.min(t, Date.now()) : 0;
+  });
+}
+
+function readNetflix(rows, out) {
+  const cells = rows.map((r) => Object.values(r)).filter((r) => r[0]?.trim());
+  const dates = netflixDates(cells.map((r) => r[1] || ''));
+  const seen = cells.map((r, k) => {
+    const bits = r[0].trim().split(/:\s+/);
+    const at = bits.findIndex((b, n) => n > 0 && n < bits.length - 1 && (SEASON_PART.test(b) || ONE_SEASON.test(b) || (b.startsWith(`${bits[0]} `) && /^\d{1,3}$/.test(b.slice(bits[0].length + 1)))));
+    if (at < 1) return { bits, t: dates[k] };
+    return { bits, t: dates[k], show: bits.slice(0, at).join(': '), season: Number(/(\d+)$/.exec(bits[at])?.[1]) || 1, name: bits.slice(at + 1).join(': ') };
+  });
+  // Sem temporada no nome pode ser filme (“Duna: Parte Dois”) ou série: muita coisa com o mesmo começo é série.
+  const same = new Map();
+  for (const x of seen) if (!x.show && x.bits.length > 1) same.set(x.bits[0], (same.get(x.bits[0]) || 0) + 1);
+  const shows = new Set(seen.filter((x) => x.show).map((x) => x.show));
+  for (const x of seen.reverse()) { // o arquivo vem do mais novo pro mais velho
+    if (!x.show && x.bits.length > 1 && (shows.has(x.bits[0]) || same.get(x.bits[0]) >= 5)) Object.assign(x, { show: x.bits[0], season: 1, name: x.bits.slice(1).join(': ') });
+    const entry = out.get(x.show ? 'serie' : 'filme', x.show || x.bits.join(': '));
+    if (!entry) continue;
+    entry.netflix ||= [];
+    if (x.show ? entry.netflix.some((e) => e.season === x.season && e.name === x.name) : entry.netflix.length) continue;
+    entry.netflix.push({ t: x.t, season: x.season, name: x.name });
+    entry.status = x.show ? 'watching' : 'done';
+  }
+  for (const entry of out.list()) if (entry.netflix) placeNetflix(entry);
+}
+
+// Em que episódio cada um cai: pelo nome no catálogo, pelo número no nome ou, sem isso, pela ordem em que viu.
+function placeNetflix(entry, names = new Map()) {
+  const history = new Map();
+  if (entry.type === 'filme') {
+    const [{ t }] = entry.netflix;
+    entry.history = t ? [{ t, s: null, e: null, n: 1, done: true }] : [];
+    return;
+  }
+  const count = new Map();
+  entry.season = 0;
+  entry.ep = 0;
+  for (const x of entry.netflix) {
+    count.set(x.season, (count.get(x.season) || 0) + 1);
+    const e = names.get(`${x.season}|${fold(x.name)}`) || Number(/^(?:epis[oó]dio|episode|cap[ií]tulo|chapter)\s+(\d{1,4})\b/i.exec(x.name)?.[1]) || count.get(x.season);
+    sawEpisode(entry, x.season, e);
+    if (!x.t) continue;
+    const day = history.get(x.t);
+    if (!day) history.set(x.t, { t: x.t, s: x.season, e, n: 1, done: false });
+    else {
+      day.n++;
+      if (x.season > day.s || (x.season === day.s && e > day.e)) Object.assign(day, { s: x.season, e });
+    }
+  }
+  entry.history = [...history.values()].sort((a, b) => a.t - b.t);
+}
+
+async function nameNetflix(entry, id) {
+  if (!id.startsWith('tmdb-tv:')) return; // o TVmaze só tem os nomes em inglês
+  const names = new Map();
+  for (const s of new Set(entry.netflix.map((x) => x.season))) {
+    try { for (const x of await fetchEpisodes(id, s) || []) if (x.name) names.set(`${s}|${fold(x.name)}`, x.e); } catch { /* fica pela ordem */ }
+  }
+  placeNetflix(entry, names);
+}
+
+// Terminou: a última anotação leva o “Cabô”. Parou faz tempo: num fica entulhando o “Tô veno”.
+function settleNetflix(item) {
+  const last = item.history.at(-1);
+  if (!last) return;
+  if (item.status === 'done') last.done = true;
+  else if (item.status === 'watching' && !atEnd(item) && Date.now() - last.t > 120 * 864e5) item.status = 'paused';
+}
+
 function readOutside(files) {
   const out = createCollector();
   for (const { name, text } of files) {
@@ -207,6 +292,7 @@ function readOutside(files) {
     } else {
       const head = text.slice(0, text.indexOf('\n'));
       if (/series_name|movie_name/.test(head)) readTvTime(parseCSV(text), out);
+      else if (/^\W*t[ií]t(le|ulo)"?,\s*"?dat[ea]"?\s*$/i.test(head)) readNetflix(parseCSV(text), out);
       else if (/Exclusive Shelf/.test(head)) readGoodreads(parseCSV(text), out);
     }
   }
@@ -280,7 +366,7 @@ const sameTitle = (i, m) => i.id === m.id || (Boolean(m.year) && i.type === m.ty
 function buildItem(entry, match, extra) {
   const item = cleanItem({
     ...(match || { id: `manual:${entry.type}-${fold(entry.title).replace(/[^a-z0-9]+/g, '-')}-${entry.year || ''}`, type: entry.type, title: entry.title, year: entry.year, author: entry.author, ended: entry.type === 'filme' || entry.type === 'livro' }),
-    ...extra, whereAuto: extra.where ?? match?.where, status: entry.status, rating: entry.rating, notes: entry.notes, recap: entry.recap, updated: Date.now(),
+    ...extra, whereAuto: extra.where ?? match?.where, status: entry.status, rating: entry.rating, notes: entry.notes, recap: entry.recap, history: entry.history, updated: Date.now(),
   });
   if (item.single) {
     if (item.status === 'watching' && entry.ep) item.status = 'done';
@@ -337,15 +423,33 @@ async function importAny(file) {
     }
   }
   try { importEntries = readOutside(files); } catch { importEntries = []; }
-  if (!importEntries.length) return toast('Num reconheci esse arquivo. Serve cópia do Uaitch, TV Time, Trakt, Simkl, MyAnimeList ou Goodreads.');
+  if (!importEntries.length) return toast('Num reconheci esse arquivo. Serve cópia do Uaitch, TV Time, Trakt, Simkl, MyAnimeList, Goodreads ou Netflix.');
   const count = (type) => importEntries.filter((e) => e.type === type).length;
-  const kinds = count('livro') === importEntries.length ? `${count('livro')} livros` : `${count('serie')} séries, ${count('filme')} filmes e ${count('anime')} animes`;
-  $('importStatus').textContent = `Achei ${importEntries.length} títulos: ${kinds}. O que já tá nas suas listas num muda.`;
+  const kinds = [['serie', 'série'], ['filme', 'filme'], ['anime', 'anime'], ['livro', 'livro']].filter(([k]) => count(k))
+    .map(([k, name]) => `${count(k)} ${name}${count(k) > 1 ? 's' : ''}`).join(', ').replace(/, ([^,]*)$/, ' e $1');
+  $('importStatus').textContent = `Achei ${kinds}. O que já tá nas suas listas num muda.`;
   $('importHint').hidden = Boolean(tmdbKey) || count('livro') === importEntries.length;
-  $('importMissing').replaceChildren();
+  $('importMissing').replaceChildren(...(importEntries.some((e) => e.netflix) ? pickNetflix() : []));
   $('importStart').hidden = false;
   $('importCancel').textContent = 'Agora não';
   $('importDialog').showModal();
+}
+
+// Na Netflix entra até o que a pessoa abriu sem querer ou o que outro viu no perfil dela.
+function pickNetflix() {
+  const boxes = [];
+  const list = [...importEntries].sort((a, b) => a.title.localeCompare(b.title, 'pt-BR')).map((e) => {
+    const box = el('input', { type: 'checkbox', checked: true, onchange: () => { e.off = !box.checked; } });
+    boxes.push(box);
+    return el('label', { className: 'pick' }, box, el('span', {}, e.title, el('small', { textContent: e.type === 'filme' ? 'Filme' : `Série, ${e.netflix.length === 1 ? '1 episódio' : `${e.netflix.length} episódios`}` })));
+  });
+  const all = (on) => () => boxes.forEach((b) => { if (b.checked !== on) { b.checked = on; b.onchange(); } });
+  return [
+    el('p', { textContent: 'Desmarque o que num é seu ou que cê só abriu:' }),
+    el('div', { className: 'row' }, el('button', { type: 'button', textContent: 'Marcar tudo', onclick: all(true) }), el('button', { type: 'button', textContent: 'Desmarcar tudo', onclick: all(false) })),
+    el('div', { className: 'recap-list', role: 'group', 'aria-label': 'Títulos do histórico' }, ...list),
+    el('p', { className: 'hint', textContent: 'A Netflix num informa o número do episódio. Quando o nome num bate com o catálogo, o app conta pela ordem: confira onde cê parou.' }),
+  ];
 }
 
 function importOwn(rawItems) {
@@ -366,7 +470,8 @@ function importOwn(rawItems) {
 async function runImport() {
   importStop = false;
   const run = ++importRun;
-  const entries = importEntries;
+  const entries = importEntries.filter((e) => !e.off);
+  $('importMissing').replaceChildren();
   const stopped = () => importStop || run !== importRun;
   $('importStart').hidden = true;
   $('importCancel').textContent = 'Parar';
@@ -387,12 +492,14 @@ async function runImport() {
       match = animes.get(Number(entry.ids.mal)) || await resolveEntry(entry);
       if (match && [...items, ...added].some((i) => sameTitle(i, match))) { kept++; continue; }
       if (match && /^(tvmaze|tmdb-tv|tmdb-movie):/.test(match.id)) extra = await fetchProgress(match.id);
+      if (match && entry.netflix && entry.type === 'serie') await nameNetflix(entry, match.id);
       if (entry.pages) extra = { seasons: [{ n: 1, count: entry.pages }] };
     } catch {
       broken++;
       if (!match) { missing.push(entry.title); continue; }
     }
     const item = buildItem(entry, match, extra);
+    if (entry.netflix) settleNetflix(item);
     if (find(item.id) || added.some((i) => i.id === item.id)) { kept++; continue; }
     if (!match) missing.push(entry.title);
     added.push(item);
