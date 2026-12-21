@@ -13,7 +13,7 @@ async function mirrorNotices() {
   if (!('caches' in window)) return;
   const list = notifyOn() ? upcomingItems().map((i) => ({
     key: `${i.id}/${i.next.s}/${i.next.e}`, title: i.title,
-    text: `${epText(i, i.next.s, i.next.e)} sai hoje${i.where ? `. Onde: ${i.where}` : ''}`,
+    text: `${epText(i, i.next.s, i.next.e)} sai hoje${i.where ? `. Onde: ${shortWhere(i)}` : ''}`,
     // Sem hora certa, avisa de manhã, às 8.
     at: i.next.exact ? i.next.t : dayStart(i.next.t) + 8 * 36e5,
   })) : [];

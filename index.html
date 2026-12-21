@@ -50,8 +50,10 @@
       <option value="rating">Maior nota</option>
     </select>
     <button type="button" id="layoutBtn"></button>
+    <button type="button" id="mineBtn" aria-pressed="false">Meus streamings</button>
     </div>
   </div>
+  <div id="mineNote" class="mine-note" hidden><p id="mineText" class="hint" role="status"></p><button type="button" id="mineChange" aria-label="Mudar meus streamings">Mudar</button></div>
   <p id="listCount" class="hint" role="status"></p>
   <div id="backupHint" class="notice" hidden>
     <p>Faz tempo que cê num guarda uma cópia das listas. Se o celular quebrar, elas vão junto.</p>
@@ -74,6 +76,7 @@
   <div class="settings">
     <button type="button" id="installBtn" hidden>Instalar o app</button>
     <button type="button" id="tmdbBtn" data-tmdb>Catálogo em português</button>
+    <button type="button" id="servicesBtn">Meus streamings</button>
     <button type="button" id="syncBtn"></button>
     <button type="button" id="exportBtn">Baixar cópia</button>
     <button type="button" id="importBtn">Trazer listas</button>
@@ -86,6 +89,22 @@
     <p lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
     <p>Onde assistir: dados do <a href="https://www.justwatch.com/br" target="_blank" rel="noopener">JustWatch</a>, via TMDB.</p>
   </div>
+</dialog>
+
+<dialog id="servicesDialog" aria-labelledby="servicesTitle">
+  <div class="dialog-head">
+    <h2 id="servicesTitle">Quais cê assina?</h2>
+    <button type="button" class="close" data-close aria-label="Fechar">✕</button>
+  </div>
+  <form id="servicesForm">
+    <div id="serviceList" class="service-list" role="group" aria-labelledby="servicesTitle"></div>
+    <label class="pick"><input type="checkbox" id="serviceUnknown"><span>Mostrar também o que o app num sabe onde passa</span></label>
+    <p class="hint" id="serviceHint"></p>
+    <div class="row end save-row">
+      <button type="button" data-close>Cancelar</button>
+      <button type="submit" class="primary">Salvar</button>
+    </div>
+  </form>
 </dialog>
 
 <dialog id="recapDialog" aria-labelledby="recapTitle">
@@ -231,7 +250,7 @@
       <label class="field" id="totalField"><span id="totalLabel">Episódios na temporada</span> <input type="number" name="total" min="1" step="1" placeholder="Se souber"></label>
     </div>
     <p class="hint" id="progressHint" role="status"></p>
-    <label class="field"><span id="whereLabel">Onde assistir</span> <input type="text" name="where" maxlength="80" placeholder="Netflix, TV, DVD do primo…"></label>
+    <label class="field"><span id="whereLabel">Onde assistir</span> <input type="text" name="where" maxlength="200" placeholder="Netflix, TV, DVD do primo…"></label>
     <fieldset>
       <legend>Nota</legend>
       <div class="segments" id="ratings"></div>

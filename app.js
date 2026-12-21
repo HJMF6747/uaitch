@@ -114,8 +114,8 @@ function cleanItem(raw) {
       ? { t: date(raw.next.t), s: int(raw.next.s, 0, 1), e: int(raw.next.e, 0, 0), exact: raw.next.exact === true } : null,
     runtime: int(raw.runtime, 1, null),
     genres: (Array.isArray(raw.genres) ? raw.genres : []).filter((g) => typeof g === 'string').slice(0, 10).map((g) => g.slice(0, 60)),
-    where: typeof raw.where === 'string' ? raw.where.slice(0, 80) : '',
-    whereAuto: typeof raw.whereAuto === 'string' ? raw.whereAuto.slice(0, 80) : '',
+    where: typeof raw.where === 'string' ? raw.where.slice(0, 200) : '',
+    whereAuto: typeof raw.whereAuto === 'string' ? raw.whereAuto.slice(0, 200) : '',
     about: typeof raw.about === 'string' ? raw.about.slice(0, 1500) : '',
     author: typeof raw.author === 'string' ? raw.author.slice(0, 120) : '',
     volumes: int(raw.volumes, 1, null),
@@ -523,7 +523,7 @@ async function tmdbProgress(kind, ref) {
   const common = {
     title, year, poster, about, synced: Date.now(), meta: true,
     genres: (d.genres || []).map((g) => g.name),
-    where: providers.map((p) => p.provider_name).filter((n) => !/with ads|com anúncios|channel/i.test(n)).slice(0, 3).join(', '),
+    where: providers.map((p) => p.provider_name).filter((n) => !/with ads|com anúncios|channel/i.test(n)).slice(0, 8).join(', '),
   };
   if (kind === 'movie') return { ...common, runtime: d.runtime || null, ended: true, next: null };
 
@@ -920,7 +920,7 @@ function card(i, everywhere) {
     posterLink(i),
     el('div', { className: 'body' },
       el('h3', {}, titleButton(i)),
-      el('p', { className: 'meta', textContent: [TYPES[i.type], i.year, i.type === 'livro' ? i.author : '', i.where].filter(Boolean).join(', ') }),
+      el('p', { className: 'meta', textContent: [TYPES[i.type], i.year, i.type === 'livro' ? i.author : '', shortWhere(i)].filter(Boolean).join(', ') }),
       everywhere ? el('p', { className: 'progress-text', textContent: `Tá em “${statusOf(i, i.status).label}”` }) : null,
       hasNew(i) ? el('p', { className: 'badge', textContent: isReading(i) ? `${left === 1 ? 'Falta' : 'Faltam'} ${amount(i, left)}` : left === 1 ? 'Saiu episódio novo' : `Saíram ${left} episódios` }) : null,
       text ? el('p', { className: 'progress-text', textContent: text }) : null,
@@ -976,7 +976,7 @@ function soonView() {
   for (const i of list) {
     const d = daysUntil(i.next.t);
     const key = d <= 0 ? 'Hoje' : d === 1 ? 'Amanhã' : d <= 7 ? 'Nos próximos 7 dias' : 'Mais pra frente';
-    groups[key].push(line(i, [epText(i, i.next.s, i.next.e), i.where].filter(Boolean).join(', '),
+    groups[key].push(line(i, [epText(i, i.next.s, i.next.e), shortWhere(i)].filter(Boolean).join(', '),
       el('p', { className: 'when' }, shortDay(i.next.t), el('small', { textContent: i.next.exact ? clock(i.next.t) : whenText(i.next) }))));
   }
   return [head('Vem aí', check), extras, ...Object.entries(groups).filter(([, g]) => g.length).map(([title, g]) => group(title, g))];
@@ -1064,6 +1064,92 @@ const allTags = (list = items) => [...new Set(list.flatMap((i) => i.tags))].sort
 
 let covers = recall('uaitch.capas') === '1';
 
+/* ---------- Meus streamings ---------- */
+
+// Cada catálogo escreve de um jeito: “Max”, “HBO” e “HBO Max” são o mesmo serviço por aqui.
+const SERVICES = {
+  netflix: ['Netflix', /^netflix/],
+  prime: ['Prime Video', /prime video|^(amazon )?prime$|^amazon$/],
+  disney: ['Disney+', /^disney ?(\+|plus)/],
+  max: ['HBO Max', /^(hbo|max)\b/],
+  globoplay: ['Globoplay', /^globo ?play/],
+  paramount: ['Paramount+', /^paramount ?(\+|plus)/],
+  apple: ['Apple TV', /^apple tv/],
+  crunchyroll: ['Crunchyroll', /^crunchyroll/],
+  telecine: ['Telecine', /^telecine/],
+  claro: ['Claro tv+', /^claro ?(tv|video)/],
+  mgm: ['MGM+', /^mgm ?(\+|plus)/],
+  mubi: ['MUBI', /^mubi/],
+  looke: ['Looke', /^looke/],
+};
+const MINE_KEY = 'uaitch.streamings';
+const UNKNOWN_KEY = 'uaitch.streamings.semsaber';
+const readServices = () => new Set((recall(MINE_KEY) || '').split(',').filter((k) => Object.hasOwn(SERVICES, k)));
+let myServices = readServices();
+let withUnknown = recall(UNKNOWN_KEY) === '1';
+let onlyMine = false;
+
+const serviceOf = (name) => { const n = fold(name.trim()); return Object.keys(SERVICES).find((k) => SERVICES[k][1].test(n)); };
+const placesOf = (i) => i.where.split(/[,;/]|\se\s/).map((s) => s.trim()).filter(Boolean);
+const servicesOf = (i) => new Set(placesOf(i).map(serviceOf).filter(Boolean));
+function canWatch(i) {
+  const at = servicesOf(i);
+  return at.size ? [...at].some((k) => myServices.has(k)) : withUnknown;
+}
+
+// Muito serviço no mesmo título: mostra três, os que a pessoa assina primeiro.
+function shortWhere(i) {
+  const all = placesOf(i);
+  if (all.length <= 3) return i.where;
+  const mine = (s) => (myServices.has(serviceOf(s)) ? 0 : 1);
+  return `${all.sort((a, b) => mine(a) - mine(b)).slice(0, 3).join(', ')} e mais ${all.length - 3}`;
+}
+
+function clearFilters() {
+  for (const id of ['filterText', 'filterType', 'filterTag']) $(id).value = '';
+  onlyMine = false;
+  render();
+}
+
+function openServices(turnOn = false) {
+  const count = new Map();
+  for (const i of items) if (!isReading(i)) for (const k of servicesOf(i)) count.set(k, (count.get(k) || 0) + 1);
+  $('serviceList').replaceChildren(...Object.entries(SERVICES).map(([key, [name]]) => el('label', { className: 'pick' },
+    el('input', { type: 'checkbox', value: key, checked: myServices.has(key) }),
+    el('span', {}, name, count.has(key) ? el('small', { textContent: `${count.get(key)} título${count.get(key) > 1 ? 's' : ''}` }) : null))));
+  $('serviceUnknown').checked = withUnknown;
+  $('serviceHint').textContent = tmdbKey ? 'Onde assistir: dados do JustWatch, via TMDB. Pode mudar de um mês pro outro.'
+    : 'Sem o “Catálogo em português”, o app num sabe onde passam os filmes, e nas séries mostra o canal de origem, que pode ser outro no Brasil. Dá pra acertar em Editar.';
+  $('servicesDialog').dataset.on = turnOn ? '1' : '';
+  $('servicesDialog').showModal();
+  $('servicesDialog').scrollTop = 0;
+}
+
+$('servicesForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  myServices = new Set([...$('serviceList').querySelectorAll('input:checked')].map((b) => b.value));
+  withUnknown = $('serviceUnknown').checked;
+  remember(MINE_KEY, [...myServices].join(','));
+  remember(UNKNOWN_KEY, withUnknown ? '1' : '');
+  const wanted = $('servicesDialog').dataset.on === '1';
+  if (wanted || !myServices.size) onlyMine = myServices.size > 0;
+  $('servicesDialog').close();
+  render();
+  toast(myServices.size ? 'Streamings guardados!' : 'Nenhum streaming marcado: o filtro ficou desligado.');
+  if (!tmdbKey || !myServices.size) return;
+  // Até a versão passada só três serviços eram guardados; e o que passa onde muda com o tempo.
+  const old = items.filter((i) => i.id.startsWith('tmdb-') && (placesOf(i).length === 3 || Date.now() - i.synced > 7 * 864e5));
+  for (const i of old) i.synced = 0;
+  if (old.length) refreshAll();
+});
+$('servicesBtn').onclick = () => openServices();
+$('mineChange').onclick = () => openServices(true);
+$('mineBtn').onclick = () => {
+  if (!myServices.size) return openServices(true);
+  onlyMine = !onlyMine;
+  render();
+};
+
 function coverCard(i, everywhere) {
   const t = progressText(i);
   return el('article', { className: 'cover' }, posterLink(i),
@@ -1091,7 +1177,9 @@ function renderLists() {
   $('filterTag').hidden = !tags.length;
   $('filterTag').replaceChildren(el('option', { value: '', textContent: 'Todas as listas' }), ...tags.map((t) => el('option', { value: t, textContent: t })));
   $('filterTag').value = tag;
-  const tagged = tag ? mine.filter((i) => i.tags.includes(tag)) : mine;
+  const listed = tag ? mine.filter((i) => i.tags.includes(tag)) : mine;
+  const mineOn = onlyMine && area === 'watch';
+  const tagged = mineOn ? listed.filter(canWatch) : listed;
   $('backupHint').hidden = !needsBackup();
 
   const text = fold($('filterText').value.trim());
@@ -1102,12 +1190,20 @@ function renderLists() {
   const type = $('filterType').value;
   const inTab = tagged.filter((i) => i.status === tab);
   // Quem procura pelo nome nem sempre lembra em que lista pôs: olha em todas, de vê e de lê.
-  const pool = !text ? inTab : type || tag ? tagged : items;
+  const pool = !text ? inTab : type || tag || mineOn ? tagged : items;
   const shown = pool.filter((i) => (!type || i.type === type) && fold(i.title).includes(text));
   // Nome exato primeiro, depois os que começam com o que foi digitado.
   const rank = (i) => { const t = fold(i.title); return !text || t === text ? 0 : t.startsWith(text) ? 1 : 2; };
   $('tools').hidden = !items.length;
-  const active = [type, tag].filter(Boolean).length;
+  $('mineBtn').hidden = area === 'read';
+  $('mineBtn').setAttribute('aria-pressed', String(mineOn));
+  // O que o filtro escondeu nunca some calado.
+  const out = mineOn && !text ? listed.filter((i) => i.status === tab && (!type || i.type === type) && !canWatch(i)) : [];
+  const lost = out.filter((i) => !servicesOf(i).size).length;
+  $('mineNote').hidden = !mineOn;
+  $('mineText').textContent = !out.length ? 'Só o que passa nos seus streamings.'
+    : `Ficou de fora: ${[out.length - lost ? `${out.length - lost} em outro serviço` : '', lost ? `${lost} que o app num sabe onde passa` : ''].filter(Boolean).join(' e ')}.`;
+  const active = [type, tag, mineOn].filter(Boolean).length;
   $('filtersBtn').textContent = active ? `Filtros (${active})` : 'Filtros';
   $('layoutBtn').textContent = covers ? 'Ver com detalhes' : 'Ver só as capas';
   $('list').classList.toggle('covers', covers);
@@ -1127,12 +1223,12 @@ function renderLists() {
     $('list').replaceChildren(el('div', { className: 'empty' },
       el('h2', { textContent: 'Num achei esse trem não.' }),
       el('button', { type: 'button', className: 'primary', textContent: 'Procurar no catálogo', onclick: () => { const q = $('filterText').value.trim(); openAdd(); $('query').value = q; runSearch(); } }),
-      el('button', { type: 'button', textContent: 'Limpar a procura', onclick: () => { $('filterText').value = ''; $('filterType').value = ''; $('filterTag').value = ''; render(); } })));
-  } else if (inTab.length || tag) {
+      el('button', { type: 'button', textContent: 'Limpar a procura', onclick: clearFilters })));
+  } else if (inTab.length || tag || out.length) {
     $('list').replaceChildren(el('div', { className: 'empty' },
       el('h2', { textContent: 'Num achei esse trem não.' }),
       el('p', { textContent: `Nada em “${names[tab].label}” bate com o filtro.` }),
-      el('button', { type: 'button', textContent: 'Limpar filtro', onclick: () => { $('filterText').value = ''; $('filterType').value = ''; $('filterTag').value = ''; render(); } })));
+      el('button', { type: 'button', textContent: 'Limpar filtro', onclick: clearFilters })));
   } else {
     $('list').replaceChildren(el('div', { className: 'empty' },
       el('h2', { textContent: names[tab].empty }),
@@ -1269,7 +1365,7 @@ function renderTitle() {
       isReading(i) && isCatalog(i) ? el('p', { className: 'meta', textContent: i.ended ? 'Obra terminada' : 'Ainda saino capítulo' }) : null,
       i.runtime ? el('p', { className: 'meta', textContent: i.single ? duration(i.runtime) : `Uns ${duration(i.runtime)} por episódio` }) : null,
       i.genres.length ? el('p', { className: 'meta', textContent: i.genres.map(genreName).join(', ') }) : null,
-      i.where ? el('p', { className: 'meta', textContent: `${isReading(i) ? 'Onde lê' : 'Onde assistir'}: ${i.where}` }) : null,
+      i.where ? el('p', { className: 'meta', textContent: `${isReading(i) ? 'Onde lê' : 'Onde assistir'}: ${placesOf(i).length > 3 ? placesOf(i).join(', ') : i.where}` }) : null,
       i.tags.length ? el('p', { className: 'meta', textContent: `Nas listas: ${i.tags.join(', ')}` }) : null,
       i.rating ? el('p', { className: 'meta', textContent: `Nota ${i.rating}: ${RATINGS[i.rating]}` }) : null)),
     statusButtons(i, draft),
@@ -1908,7 +2004,10 @@ $('titleDialog').addEventListener('close', () => {
   if (now && now !== document.body && !$('titleDialog').contains(now)) return;
   [...(topDialog() || document).querySelectorAll('[data-act]')].find((b) => b.dataset.act === `title:${titleId}`)?.focus({ preventScroll: true });
 });
-window.addEventListener('storage', (e) => { if (e.key === KEY) { items = load(); render(); } });
+window.addEventListener('storage', (e) => {
+  if (e.key === KEY) { items = load(); render(); }
+  if (e.key === MINE_KEY) { myServices = readServices(); onlyMine &&= myServices.size > 0; render(); }
+});
 
 /* ---------- Instalação ---------- */
 
