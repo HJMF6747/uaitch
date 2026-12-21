@@ -230,3 +230,75 @@ function openRecap() {
 $('recapYear').onchange = () => { recapYear = Number($('recapYear').value); renderRecapList(); renderRecap(); };
 $('recapNames').onchange = renderRecap;
 $('recapShare').onclick = () => { if (recapFile) deliverFile(recapFile); };
+
+/* ---------- Metas do ano ---------- */
+
+const thisYear = () => new Date().getFullYear();
+const hasGoal = (y) => Object.keys(GOALS).some((k) => goals[y]?.[k]);
+
+// A mesma conta da retrospectiva, pra um número nunca brigar com o outro.
+function goalCounts(year) {
+  const sum = { filme: 0, episodio: 0, livro: 0, capitulo: 0 };
+  for (const x of items.map((i) => recapOf(i, year))) {
+    if (!x.on) continue;
+    if (x.i.type === 'livro') sum.livro += x.done ? 1 : 0;
+    else sum[isReading(x.i) ? 'capitulo' : x.i.single ? 'filme' : 'episodio'] += x.n;
+  }
+  return sum;
+}
+
+function goalPace(done, goal, year) {
+  if (done >= goal) return 'Bateu a meta, sô!';
+  if (year > thisYear()) return 'Começa em 1º de janeiro.';
+  const left = goal - done;
+  const months = (new Date(year + 1, 0, 1) - Date.now()) / (30.44 * 864e5);
+  return months < 1 ? `Falta${left > 1 ? 'm' : ''} ${num(left)} até o fim do ano.` : `Falta${left > 1 ? 'm' : ''} ${num(left)}: ${num(Math.ceil(left / months))} por mês dá conta.`;
+}
+
+function goalsSection() {
+  const now = thisYear();
+  const december = new Date().getMonth() === 11;
+  const years = [now, now + 1].filter(hasGoal);
+  const change = el('button', { type: 'button', textContent: years.length ? 'Mudar metas' : `Pôr metas pra ${december ? now + 1 : now}`, onclick: openGoals, 'data-act': 'metas' });
+  if (!years.length) return [el('p', {}, change)];
+  return [...years.map((y) => {
+    const done = goalCounts(y);
+    return group(`Metas de ${y}`, Object.entries(GOALS).filter(([k]) => goals[y][k]).map(([k, [name]]) => {
+      const goal = goals[y][k];
+      return el('div', { className: 'goal' },
+        el('p', {}, el('strong', { textContent: name }), el('span', { textContent: `${num(done[k])} de ${num(goal)}` })),
+        el('progress', { max: goal, value: Math.min(goal, done[k]), 'aria-label': `${name}: ${done[k]} de ${goal}` }),
+        el('p', { className: 'meta', textContent: goalPace(done[k], goal, y) }));
+    }));
+  }), el('p', { className: 'goal-change' }, change)];
+}
+
+function fillGoals() {
+  const y = Number($('goalsYear').value);
+  const done = goalCounts(y);
+  $('goalFields').replaceChildren(...Object.entries(GOALS).map(([k, [name, one, many]]) => el('label', { className: 'field' }, el('span', { textContent: name }),
+    el('input', { type: 'number', name: k, min: '1', max: String(MAX_COUNT), step: '1', inputMode: 'numeric', value: goals[y]?.[k] ? String(goals[y][k]) : '', placeholder: 'Sem meta' }),
+    y === thisYear() && done[k] ? el('small', { className: 'meta', textContent: `Já foi: ${num(done[k])} ${done[k] === 1 ? one : many}` }) : null)));
+}
+
+function openGoals() {
+  const now = thisYear();
+  const december = new Date().getMonth() === 11;
+  $('goalsYear').replaceChildren(...(december ? [now, now + 1] : [now]).map((y) => el('option', { value: String(y), textContent: String(y) })));
+  $('goalsYear').value = String(december && !hasGoal(now) ? now + 1 : now);
+  $('goalsYearField').hidden = !december;
+  fillGoals();
+  $('goalsDialog').showModal();
+}
+
+$('goalsYear').onchange = fillGoals;
+$('goalsForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const y = Number($('goalsYear').value);
+  goals[y] = { t: Date.now() };
+  for (const input of $('goalFields').querySelectorAll('input')) if (int(input.value, 1, 0)) goals[y][input.name] = int(input.value, 1, 0);
+  $('goalsDialog').close();
+  const ok = save();
+  render();
+  if (ok) toast(hasGoal(y) ? `Metas de ${y} guardadas. Bora!` : `Metas de ${y} retiradas.`);
+});

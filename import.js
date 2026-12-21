@@ -299,7 +299,10 @@ async function importAny(file) {
   if (files.length === 1 && /^\s*\{/.test(files[0].text)) {
     let data = null;
     try { data = JSON.parse(files[0].text); } catch { /* cai no aviso abaixo */ }
-    if (Array.isArray(data?.items)) return importOwn(data.items);
+    if (Array.isArray(data?.items)) {
+      goals = mergeGoals(goals, cleanGoals(data.goals));
+      return importOwn(data.items);
+    }
   }
   try { importEntries = readOutside(files); } catch { importEntries = []; }
   if (!importEntries.length) return toast('Num reconheci esse arquivo. Serve cópia do Uaitch, TV Time, Trakt, Simkl ou MyAnimeList.');

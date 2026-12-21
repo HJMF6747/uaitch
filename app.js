@@ -76,7 +76,7 @@ function cleanId(raw) {
   const id = String(plain(raw)).slice(0, 300);
   if (!id) return `manual:${crypto.randomUUID()}`;
   // O número vai no endereço do catálogo: qualquer outra coisa ali não é de confiança.
-  return /^(tvmaze|anilist|anilist-manga|openlibrary|wikipedia|tmdb-tv|tmdb-movie):(?!\d+$)/.test(id) ? `manual:${id}` : id;
+  return /^(tvmaze|anilist|anilist-manga|openlibrary|isbn|wikipedia|tmdb-tv|tmdb-movie):(?!\d+$)/.test(id) ? `manual:${id}` : id;
 }
 
 function cleanSeasons(raw) {
@@ -140,12 +140,28 @@ function cleanItem(raw) {
 let deleted = {};
 const cleanDeleted = (raw) => Object.fromEntries(Object.entries(raw && typeof raw === 'object' ? raw : {}).filter(([, t]) => date(t)).map(([k, t]) => [k, changedAt(t)]));
 
+// Metas de cada ano. "t" é quando mudou: na sincronização, vale a mais nova.
+const GOALS = {
+  filme: ['Filmes', 'filme', 'filmes'], episodio: ['Episódios', 'episódio', 'episódios'],
+  livro: ['Livros terminados', 'livro', 'livros'], capitulo: ['Capítulos', 'capítulo', 'capítulos'],
+};
+let goals = {};
+const cleanGoals = (raw) => Object.fromEntries(Object.entries(raw && typeof raw === 'object' ? raw : {})
+  .filter(([y, g]) => /^20\d\d$/.test(y) && g && typeof g === 'object' && date(g.t)).slice(0, 50)
+  .map(([y, g]) => [y, { t: changedAt(g.t), ...Object.fromEntries(Object.keys(GOALS).filter((k) => int(g[k], 1, 0)).map((k) => [k, int(g[k], 1, 0)])) }]));
+const mergeGoals = (a, b) => {
+  const all = { ...a };
+  for (const [y, g] of Object.entries(b)) if (!all[y] || g.t > all[y].t) all[y] = g;
+  return all;
+};
+
 function load() {
   let text = null;
   try {
     text = localStorage.getItem(KEY);
     const data = JSON.parse(text);
     deleted = cleanDeleted(data?.deleted);
+    goals = cleanGoals(data?.goals);
     const list = Array.isArray(data?.items) ? data.items.map(cleanItem).filter(Boolean) : [];
     return [...new Map(list.map((i) => [i.id, i])).values()];
   } catch {
@@ -168,7 +184,7 @@ const find = (id) => items.find((i) => i.id === id);
 
 function save() {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ version: 1, items, deleted }));
+    localStorage.setItem(KEY, JSON.stringify({ version: 1, items, deleted, goals }));
     queueSync();
     mirrorNotices();
     return true;
@@ -491,6 +507,62 @@ async function searchBooks(q) {
   }).filter((r) => r.id !== 'openlibrary:');
 }
 
+// O número do código de barras. Aceita com traço, e o antigo de 10. Devolve null se não for um ISBN,
+// ou '' se for do tamanho certo mas com algum número trocado.
+function readIsbn(text) {
+  const s = text.replace(/^isbn[:\s]*/i, '').replace(/[\s.-]/g, '').toUpperCase();
+  const sum13 = (d) => [...d].reduce((sum, n, k) => sum + n * (k % 2 ? 3 : 1), 0);
+  if (/^97[89]\d{10}$/.test(s)) return sum13(s) % 10 ? '' : s;
+  if (!/^\d{9}[\dX]$/.test(s)) return null;
+  if ([...s].reduce((sum, n, k) => sum + (n === 'X' ? 10 : Number(n)) * (10 - k), 0) % 11) return '';
+  const start = `978${s.slice(0, 9)}`;
+  return `${start}${(10 - (sum13(start) % 10)) % 10}`;
+}
+
+// A BrasilAPI sabe o título e as páginas da edição daqui; o Open Library, a capa e a obra.
+async function searchIsbn(isbn) {
+  const [here, world] = await Promise.allSettled([
+    getJSON(`https://brasilapi.com.br/api/isbn/v1/${isbn}`), searchBooks(`isbn:${isbn}`),
+  ]);
+  const br = here.value;
+  const [open] = world.value || [];
+  if (!br?.title && !open) {
+    if (world.status === 'rejected' || (here.status === 'rejected' && here.reason.status !== 404)) throw here.reason || world.reason;
+    return [];
+  }
+  if (!br?.title) return [open];
+  let title = String(br.title).trim();
+  // O cadastro às vezes vem todo em maiúsculas.
+  if (title === title.toUpperCase() && /\p{L}{2}/u.test(title)) title = open && fold(open.title) === fold(title) ? open.title : title[0] + title.slice(1).toLowerCase();
+  const author = open?.author || String(br.authors?.[0] || '');
+  return [{
+    type: 'livro', ended: true, meta: true, author,
+    id: open?.id || `isbn:${isbn}`, title, original: open?.original,
+    year: open?.year || int(br.year, 1800, null),
+    seasons: [{ n: 1, count: int(br.page_count, 1, null) ?? open?.seasons[0].count ?? null }],
+    poster: open?.poster || `https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg?default=false`,
+    about: open ? '' : String(br.synopsis || '').trim(),
+  }];
+}
+
+// Só onde o aparelho sabe ler código de barras sozinho, como no Chrome do Android.
+let scanner = null;
+(async () => {
+  try {
+    if (!(await BarcodeDetector.getSupportedFormats()).includes('ean_13')) return;
+    scanner = new BarcodeDetector({ formats: ['ean_13'] });
+  } catch { /* sem leitor: digita o número */ }
+})();
+
+async function scanBook(file) {
+  $('searchStatus').textContent = 'Leno o código…';
+  try {
+    const codes = (await scanner.detect(await createImageBitmap(file))).map((c) => readIsbn(c.rawValue)).filter(Boolean);
+    if (codes.length) { $('query').value = codes[0]; return runSearch(); }
+  } catch { /* foto que o leitor não abre */ }
+  $('searchStatus').textContent = 'Num achei o código na foto. Chegue mais perto, com luz, ou digite o número.';
+}
+
 /* TMDB: opcional, com a chave da própria pessoa. Fica fora das listas e da cópia. */
 const TMDB_KEY = 'uaitch.tmdb';
 let tmdbKey = '';
@@ -707,7 +779,7 @@ async function wikiAbout(i) {
   }
   let title;
   // Livro tem muito xará: só vale a página que cita o autor.
-  const surname = source === 'openlibrary' && fold((i.author || '').trim().split(/\s+/).at(-1));
+  const surname = ['openlibrary', 'isbn'].includes(source) && fold((i.author || '').trim().split(/\s+/).at(-1));
   if (surname) {
     const text = await wikiNamed(lang, i.title, (x) => fold(x).includes(surname));
     if (text) return text;
@@ -1052,7 +1124,10 @@ function render() {
   $('listView').hidden = view !== 'lists';
   $('otherView').hidden = view === 'lists';
   if (view === 'lists') renderLists();
-  else $('otherView').replaceChildren(...{ soon: soonView, diary: diaryView, stats: statsView }[view]());
+  else {
+    const [top, ...rest] = { soon: soonView, diary: diaryView, stats: statsView }[view]();
+    $('otherView').replaceChildren(top, ...(view === 'stats' ? goalsSection() : []), ...rest);
+  }
   if ($('titleDialog').open) renderTitle();
   if ($('printDialog').open) renderPrints();
   if ($('recapDialog').open) renderRecap();
@@ -1527,28 +1602,36 @@ async function runSearch() {
   clearTimeout(searchTimer);
   const run = ++searchRun;
   const q = $('query').value.trim();
+  const isbn = readIsbn(q);
+  // Código de barras só pode ser livro: não faz a pessoa trocar o tipo.
+  if (isbn) document.querySelector('[name=addType][value=livro]').checked = true;
   const type = addType();
   found = [];
   renderResults();
   $('addTitle').textContent = isReading(type) ? 'O que cê quer lê?' : 'O que cê quer vê?';
   $('tmdbHint').hidden = Boolean(tmdbKey) || isReading(type);
   $('printBtn').hidden = isReading(type);
-  $('manualAdd').hidden = !q;
+  $('scanBtn').hidden = type !== 'livro' || !scanner;
+  $('manualAdd').hidden = !q || Boolean(isbn);
   $('manualAdd').textContent = `Num achou? Pôr “${q}” na mão`;
+  if (type === 'livro' && isbn === '') {
+    $('searchStatus').textContent = 'Esse ISBN parece ter algum número trocado. Confira na contracapa.';
+    return;
+  }
   if (type === 'livro' && q.length === 2) {
     $('searchStatus').textContent = 'O catálogo de livros precisa de pelo menos 3 letras. Se o nome for curto, ponha o autor junto.';
     return;
   }
   if (q.length < 2) {
-    $('searchStatus').textContent = type === 'livro' ? 'Digite o nome do livro. Se quiser, ponha o autor junto.' : type === 'filme' || (tmdbKey && type === 'serie') ? `Digite o nome ${type === 'filme' ? 'do filme' : 'da série'}.` : 'Digite o nome. Se num achar em português, tente o título original.';
+    $('searchStatus').textContent = type === 'livro' ? 'Digite o nome do livro ou o ISBN, o número do código de barras.' : type === 'filme' || (tmdbKey && type === 'serie') ? `Digite o nome ${type === 'filme' ? 'do filme' : 'da série'}.` : 'Digite o nome. Se num achar em português, tente o título original.';
     return;
   }
   $('searchStatus').textContent = 'Procurano…';
   try {
-    const r = await search[type](q);
+    const r = await (isbn ? searchIsbn(isbn) : search[type](q));
     if (run !== searchRun) return;
     found = r.filter((x) => x.title);
-    $('searchStatus').textContent = found.length ? `Achei ${found.length} título${found.length > 1 ? 's' : ''}.` : 'Num achei nada. Tente o título original ou ponha na mão.';
+    $('searchStatus').textContent = found.length ? `Achei ${found.length} título${found.length > 1 ? 's' : ''}.` : isbn ? 'Num achei esse ISBN. Tente pelo nome do livro.' : 'Num achei nada. Tente o título original ou ponha na mão.';
     renderResults();
   } catch (err) {
     if (run !== searchRun) return;
@@ -1861,7 +1944,7 @@ async function deliverFile(file) {
 
 async function backup() {
   const name = `uaitch-${new Date().toISOString().slice(0, 10)}.json`;
-  if (await deliverFile(new File([JSON.stringify({ version: 1, items }, null, 2)], name, { type: 'application/json' })) === false) return;
+  if (await deliverFile(new File([JSON.stringify({ version: 1, items, goals }, null, 2)], name, { type: 'application/json' })) === false) return;
   remember(BACKUP_KEY, Date.now());
   render();
 }
@@ -1977,6 +2060,8 @@ showTmdb();
 $('openAdd').onclick = openAdd;
 $('query').oninput = queueSearch;
 document.querySelectorAll('[name=addType]').forEach((r) => { r.onchange = () => { remember(`uaitch.tipo.${areaOf(r.value)}`, r.value); runSearch(); }; });
+$('scanBtn').onclick = () => $('scanFile').click();
+$('scanFile').onchange = () => { const [file] = $('scanFile').files; $('scanFile').value = ''; if (file) scanBook(file); };
 $('openSettings').onclick = () => $('settingsDialog').showModal();
 $('filtersBtn').onclick = () => {
   const open = $('tools').classList.toggle('open');

@@ -21,9 +21,10 @@ function github(path, token, options = {}) {
   });
 }
 
-const stateText = (list, gone) => JSON.stringify({
+const stateText = (list, gone, aims = {}) => JSON.stringify({
   version: 1, items: [...list].sort((a, b) => (a.id < b.id ? -1 : 1)),
   deleted: Object.fromEntries(Object.entries(gone).sort(([a], [b]) => (a < b ? -1 : 1))),
+  ...(Object.keys(aims).length && { goals: Object.fromEntries(Object.entries(aims).sort(([a], [b]) => (a < b ? -1 : 1))) }),
 });
 
 function mergeState(a, b) {
@@ -41,13 +42,13 @@ function mergeState(a, b) {
     if (gone[id] >= i.updated) map.delete(id);
     else delete gone[id];
   }
-  return { items: [...map.values()], deleted: gone };
+  return { items: [...map.values()], deleted: gone, goals: mergeGoals(a.goals || {}, b.goals || {}) };
 }
 
 async function readRemote({ token, gist }) {
   const g = await github(`gists/${gist}`, token);
   const file = g.files?.[SYNC_FILE];
-  if (!file) return { items: [], deleted: {}, text: '' };
+  if (!file) return { items: [], deleted: {}, goals: {}, text: '' };
   let text = file.content;
   if (file.truncated) {
     const r = await fetch(file.raw_url, { cache: 'no-store' });
@@ -59,7 +60,8 @@ async function readRemote({ token, gist }) {
   if (!Array.isArray(data.items)) throw new Error('formato');
   const list = data.items.map(cleanItem).filter(Boolean);
   const gone = cleanDeleted(data.deleted);
-  return { items: list, deleted: gone, text: stateText(list, gone) };
+  const aims = cleanGoals(data.goals);
+  return { items: list, deleted: gone, goals: aims, text: stateText(list, gone, aims) };
 }
 
 async function syncNow(manual = false) {
@@ -72,12 +74,13 @@ async function syncNow(manual = false) {
   try {
     const remote = await readRemote(conf);
     if (sync !== conf) throw new Error('desligada');
-    const mine = stateText(items.map(cleanItem), deleted);
-    const merged = mergeState({ items: items.map(cleanItem), deleted }, remote);
-    const text = stateText(merged.items, merged.deleted);
+    const mine = stateText(items.map(cleanItem), deleted, cleanGoals(goals));
+    const merged = mergeState({ items: items.map(cleanItem), deleted, goals: cleanGoals(goals) }, remote);
+    const text = stateText(merged.items, merged.deleted, merged.goals);
     if (text !== mine) {
       items = merged.items;
       deleted = merged.deleted;
+      goals = merged.goals;
       applyingSync = true;
       save();
       applyingSync = false;

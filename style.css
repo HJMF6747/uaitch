@@ -198,6 +198,11 @@ dialog a { color: inherit; }
 .pick input { width: 22px; height: 22px; flex: none; accent-color: var(--rim); }
 .pick span { min-width: 0; overflow-wrap: anywhere; line-height: 1.3; }
 .pick small { display: block; color: var(--muted); font-size: .85rem; }
+.goal { margin-top: 12px; }
+.goal p:first-child { display: flex; justify-content: space-between; gap: 12px; }
+.goal progress { margin: 6px 0 2px; }
+#goalFields { align-items: start; }
+.goal-change { margin: 14px 0 24px; }
 .service-list { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
 .service-list .pick { padding: 4px; border-bottom: 1px solid var(--line); }
 #mineBtn[aria-pressed=true] { background: var(--rim); border-color: var(--rim); color: var(--card); }
