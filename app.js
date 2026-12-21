@@ -474,42 +474,179 @@ async function fetchEpisodes(id, season) {
   return null;
 }
 
-/* A sinopse em português vem do TMDB ou da Wikipédia. As do TVmaze e do AniList são em inglês.
-   Fica na memória: some ao fechar o app e não pesa nas listas. */
+/* A sinopse sai no idioma do aparelho. TVmaze e AniList só têm em inglês e o TMDB daqui grava em português;
+   quando não bate, procura no TMDB (com chave) e na Wikipédia daquele idioma. O que achar fica guardado no aparelho,
+   fora das listas, pra não repetir a busca. */
+const deviceLang = () => (/^[a-z]{2,3}(-[a-z0-9]+)*$/i.test(navigator.language || '') ? navigator.language : 'pt-BR');
+const baseLang = (lang = deviceLang()) => lang.split('-')[0].toLowerCase();
+const catalogLang = (i) => (/^(tvmaze|anilist):/.test(i.id) ? 'en' : 'pt-BR');
+// O texto que veio junto com o título, se já estiver no idioma do aparelho.
+const readyAbout = (i) => (i.about && baseLang(catalogLang(i)) === baseLang() ? i.about : '');
+
+const remember = (key, value) => { try { localStorage.setItem(key, value); } catch { /* sem armazenamento, só não lembra */ } };
+const recall = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+
+const ABOUT_KEY = 'uaitch.sinopses';
+const ABOUT_KEPT = 60;
 const aboutCache = new Map();
+const aboutId = (id) => `${id}|${baseLang()}|${tmdbKey ? 1 : 0}`;
+try {
+  for (const [id, text, lang] of JSON.parse(recall(ABOUT_KEY)) || []) {
+    if (typeof id === 'string' && typeof text === 'string' && /^[a-z-]+$/i.test(lang)) aboutCache.set(id, { text: text.slice(0, 1500), lang });
+  }
+} catch { /* guardado estragado: busca de novo */ }
+
+function keepAbouts() {
+  const good = [...aboutCache].filter(([id, x]) => x?.text && !x.retry && baseLang(x.lang) === id.split('|')[1]);
+  remember(ABOUT_KEY, JSON.stringify(good.slice(-ABOUT_KEPT).map(([id, x]) => [id, x.text, x.lang])));
+}
+
+const firstSeason = (title) => title.replace(/[\s:]+(\d+(st|nd|rd|th) season|(the )?final season|season \d+|part \d+|cour \d+|[2-9]|I{2,3}|IV)\b.*$/i, '');
+
+async function tmdbOverview(kind, ref, lang) {
+  const d = await tmdb(`${kind}/${ref}`, { language: lang, append_to_response: 'translations' });
+  if (d.overview) return d.overview;
+  // Sem texto pro país (pt-BR), serve o de outro país com o mesmo idioma (pt-PT).
+  return d.translations?.translations?.find((x) => x.iso_639_1 === baseLang(lang) && x.data?.overview)?.data.overview || '';
+}
+
+async function tmdbAbout(i) {
+  const [source, ref] = i.id.split(':');
+  if (!tmdbKey) return '';
+  if (source.startsWith('tmdb-')) return tmdbOverview(source.slice(5), ref, deviceLang());
+  if (source === 'tvmaze') {
+    const hit = await findOnTmdb(i);
+    return hit ? tmdbOverview('tv', hit.id.split(':')[1], deviceLang()) : '';
+  }
+  if (source !== 'anilist') return '';
+  const kind = i.single ? 'movie' : 'tv';
+  const year = (r) => Number((r.first_air_date || r.release_date || '').slice(0, 4));
+  // 16 é animação: evita trocar o anime pela versão com atores.
+  const anime = async (query, fits) => (await tmdb(`search/${kind}`, { query, language: deviceLang() })).results
+    .find((r) => r.original_language === 'ja' && r.genre_ids?.includes(16) && fits(r));
+  let hit = await anime(i.title, (r) => !i.year || Math.abs(year(r) - i.year) <= 1);
+  if (!hit && !i.single) {
+    // O AniList separa cada temporada; o TMDB junta todas na série que começou antes.
+    const first = firstSeason(i.title);
+    if (first !== i.title) hit = await anime(first, (r) => !i.year || year(r) <= i.year);
+  }
+  return hit ? hit.overview || tmdbOverview(kind, hit.id, deviceLang()) : '';
+}
+
+let wikiPause = 3000;
+async function wiki(host, params) {
+  const url = `https://${host}/w/api.php?${new URLSearchParams({ action: 'query', format: 'json', origin: '*', ...params })}`;
+  const ask = async () => {
+    const r = await getJSON(url);
+    // A Wikipédia às vezes manda o erro com resposta 200.
+    if (r.error) throw Object.assign(new Error(r.error.code), { status: 429 });
+    return r;
+  };
+  try { return await ask(); } catch (e) {
+    if (e.status !== 429) throw e;
+    // Limite de consultas por minuto: espera um cadim e tenta só mais uma vez.
+    await new Promise((ok) => setTimeout(ok, wikiPause));
+    return ask();
+  }
+}
+const firstPage = (r) => Object.values(r.query?.pages || {})[0];
+async function wikiIntro(lang, page) {
+  const r = await wiki(`${lang}.wikipedia.org`, { prop: 'extracts', exintro: '1', explaintext: '1', redirects: '1', ...page });
+  return (firstPage(r)?.extract || '').trim();
+}
+
+// Só vale página com o mesmo nome (sem contar maiúsculas, pontuação e parênteses) e que fale de anime ou mangá.
+async function wikiAnime(lang, name) {
+  const plain = (s) => fold(s.replace(/\s*\([^)]*\)$/, '')).replace(/[^\p{L}\p{N}]/gu, '');
+  const search = firstSeason(name).replace(/[’‘]/g, "'");
+  const { query } = await wiki(`${lang}.wikipedia.org`, {
+    generator: 'prefixsearch', gpssearch: search, gpslimit: '5', prop: 'extracts', exintro: '1', explaintext: '1', exlimit: '5', redirects: '1',
+  });
+  const same = (p) => [p.title, ...(query.redirects || []).filter((x) => x.to === p.title).map((x) => x.from)].some((s) => plain(s) === plain(search));
+  return Object.values(query?.pages || {}).sort((a, b) => a.index - b.index)
+    .find((p) => same(p) && /anim[eé]|mang[aá]|light novel|アニメ|漫画/i.test(p.extract || ''))?.extract.trim() || '';
+}
+
+// O Wikidata guarda o número de cada título nos catálogos: leva à página certa sem adivinhar pelo nome.
+const WIKIDATA_IDS = { tvmaze: 'P8600', anilist: 'P8729', 'tmdb-tv': 'P4983', 'tmdb-movie': 'P4947' };
+async function wikiAbout(i) {
+  const [source, ref] = i.id.split(':');
+  const lang = baseLang();
+  if (!/^\d+$/.test(ref)) return '';
+  if (source === 'anilist') {
+    // A página costuma ser do mangá, sem ligação com o número do anime. O nome resolve, se o texto for mesmo de anime.
+    const text = await wikiAnime(lang, i.title);
+    if (text) return text;
+    const { romaji, english } = (await anilist('query($id:Int){Media(id:$id){title{romaji english}}}', { id: Number(ref) })).Media.title || {};
+    for (const name of new Set([romaji, english])) {
+      const other = name && name !== i.title ? await wikiAnime(lang, name) : '';
+      if (other) return other;
+    }
+  }
+  let title;
+  if (source === 'wikipedia') {
+    title = firstPage(await wiki('pt.wikipedia.org', { prop: 'langlinks', lllang: lang, pageids: ref }))?.langlinks?.[0]?.['*'];
+  } else if (WIKIDATA_IDS[source]) {
+    const entity = (await wiki('www.wikidata.org', { list: 'search', srsearch: `haswbstatement:${WIKIDATA_IDS[source]}=${ref}`, srlimit: '1' })).query?.search?.[0]?.title;
+    if (!entity) return '';
+    const site = `${lang}wiki`;
+    title = (await wiki('www.wikidata.org', { action: 'wbgetentities', ids: entity, props: 'sitelinks', sitefilter: site })).entities?.[entity]?.sitelinks?.[site]?.title;
+  }
+  return title ? wikiIntro(lang, { titles: title }) : '';
+}
+
+// O texto do próprio catálogo, no idioma que ele tiver.
+async function sourceAbout(i) {
+  const [source, ref] = i.id.split(':');
+  const lang = catalogLang(i);
+  if (i.about) return { text: i.about, lang };
+  if (source === 'wikipedia') return { text: await wikiIntro('pt', { pageids: ref }), lang };
+  if (source === 'tvmaze') return { text: plainText((await getJSON(`https://api.tvmaze.com/shows/${ref}`)).summary), lang };
+  if (source === 'anilist') return { text: plainText((await anilist('query($id:Int){Media(id:$id){description(asHtml:false)}}', { id: Number(ref) })).Media.description), lang };
+  if (source.startsWith('tmdb-') && tmdbKey) return { text: await tmdbOverview(source.slice(5), ref, 'en-US'), lang: 'en' };
+  return { text: '', lang };
+}
 
 async function fetchAbout(i) {
-  const [source, ref] = i.id.split(':');
-  if (source === 'wikipedia') {
-    const params = new URLSearchParams({ action: 'query', prop: 'extracts', exintro: '1', explaintext: '1', pageids: ref, format: 'json', origin: '*' });
-    const r = await getJSON(`https://pt.wikipedia.org/w/api.php?${params}`);
-    return { text: (r.query?.pages?.[ref]?.extract || '').trim().slice(0, 1500), lang: 'pt-BR' };
+  let retry = false; // algo falhou no caminho: vale tentar de novo quando abrir outra vez
+  const attempt = async (job) => { try { return await job(); } catch { retry = true; return null; } };
+  const sameLang = baseLang(catalogLang(i)) === baseLang();
+  let own = sameLang ? await attempt(() => sourceAbout(i)) : null;
+  if (own?.text && baseLang(own.lang) === baseLang()) return { ...own, text: own.text.slice(0, 1500) };
+  for (const look of [tmdbAbout, wikiAbout]) {
+    const text = await attempt(() => look(i));
+    if (text) return { text: text.slice(0, 1500), lang: deviceLang() };
   }
-  if (source === 'anilist' && tmdbKey) {
-    const kind = i.single ? 'movie' : 'tv';
-    const { results } = await tmdb(`search/${kind}`, { query: i.title });
-    // 16 é animação: evita trocar o anime pela versão com atores.
-    const hit = results.find((r) => r.overview && r.original_language === 'ja' && r.genre_ids?.includes(16)
-      && Math.abs(Number((r.first_air_date || r.release_date || '').slice(0, 4)) - i.year) <= 1);
-    if (hit) return { text: hit.overview, lang: 'pt-BR' };
-  }
-  if (i.about) return null;
-  if (source === 'tvmaze') return { text: plainText((await getJSON(`https://api.tvmaze.com/shows/${ref}`)).summary).slice(0, 1500), lang: 'en' };
-  if (source === 'anilist') return { text: plainText((await anilist('query($id:Int){Media(id:$id){description(asHtml:false)}}', { id: Number(ref) })).Media.description).slice(0, 1500), lang: 'en' };
-  if (source.startsWith('tmdb-') && tmdbKey) return { text: (await tmdb(`${source.slice(5)}/${ref}`)).overview || '', lang: 'pt-BR' };
-  return null;
+  own ||= await attempt(() => sourceAbout(i));
+  return { text: (own?.text || '').slice(0, 1500), lang: own?.lang || '', retry };
 }
 
 function aboutOf(i) {
-  if (!aboutCache.has(i.id)) {
-    aboutCache.set(i.id, 'loading');
-    fetchAbout(i).then((x) => aboutCache.set(i.id, x), () => aboutCache.set(i.id, 'failed'))
-      .then(() => { if ($('titleDialog').open && titleId === i.id) render(); });
+  if (readyAbout(i)) return { text: i.about, lang: catalogLang(i) };
+  const key = aboutId(i.id);
+  if (!aboutCache.has(key)) {
+    aboutCache.set(key, 'loading');
+    const done = (x) => {
+      aboutCache.set(key, x);
+      keepAbouts();
+      if ($('titleDialog').open && titleId === i.id) render();
+    };
+    // Internet lenta: depois de um tempo mostra o que tem; se o certo chegar, troca.
+    const slow = setTimeout(() => { if (aboutCache.get(key) === 'loading' && i.about) done({ text: i.about, lang: catalogLang(i), retry: true }); }, 9000);
+    fetchAbout(i).then((x) => { clearTimeout(slow); done(x); });
   }
-  const got = aboutCache.get(i.id);
-  if (got?.text) return got;
-  if (i.about) return { text: i.about, lang: /^(tvmaze|anilist):/.test(i.id) ? 'en' : 'pt-BR' };
-  return { text: '', status: got === 'loading' ? 'Buscano a sinopse…' : got === 'failed' ? 'Num consegui buscar a sinopse agora.' : 'Esse título num tem sinopse no catálogo.' };
+  const got = aboutCache.get(key);
+  if (got.text) return got;
+  return { text: '', status: got === 'loading' ? 'Buscano a sinopse…' : got.retry ? 'Num consegui buscar a sinopse agora.' : 'Esse título num tem sinopse no catálogo.' };
+}
+
+// Quando nenhuma fonte tem no idioma do aparelho. O texto só sai daqui se a pessoa tocar no link.
+function translateHint(about) {
+  if (!about.text || baseLang(about.lang) === baseLang()) return null;
+  const name = new Intl.DisplayNames('pt-BR', { type: 'language' }).of(baseLang(about.lang));
+  const url = `https://translate.google.com/?${new URLSearchParams({ sl: baseLang(about.lang), tl: deviceLang(), op: 'translate', text: about.text })}`;
+  return el('p', { className: 'hint' }, `Só achei em ${name}. `, el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Traduzir no Google' }),
+    !tmdbKey && baseLang() === 'pt' ? '. Com o “Catálogo em português” ligado, dá pra achar mais.' : '');
 }
 
 // Atualiza o que veio do catálogo sem pisar no que a pessoa escreveu.
@@ -868,7 +1005,7 @@ async function openResult(result) {
 }
 
 function showTitle() {
-  if (['failed', null].includes(aboutCache.get(titleId))) aboutCache.delete(titleId);
+  if (aboutCache.get(aboutId(titleId))?.retry) aboutCache.delete(aboutId(titleId));
   if (!$('titleDialog').open) $('titleDialog').showModal();
   $('titleDialog').scrollTop = 0;
   render();
@@ -930,7 +1067,7 @@ function renderTitle() {
       el('button', { type: 'button', textContent: 'Editar', onclick: () => { $('titleDialog').close(); openEdit(i.id); } })),
     el('section', {}, el('h3', { textContent: 'Sinopse' }),
       about.text ? el('p', { className: 'synopsis', lang: about.lang, textContent: about.text }) : el('p', { className: 'hint', role: 'status', textContent: about.status }),
-      about.lang === 'en' && !tmdbKey ? el('p', { className: 'hint', textContent: 'Em inglês. Pra ver em português, ligue o “Catálogo em português” no fim da tela principal.' }) : null),
+      translateHint(about)),
     i.notes ? el('p', { className: 'meta', textContent: `Sua anotação: ${i.notes}` }) : null,
   ].filter(Boolean));
   if (draft) $('episodes').replaceChildren();
@@ -1076,7 +1213,7 @@ function renderResults() {
       el('div', { className: 'body' },
         el('h3', {}, resultTitle(r, have)),
         el('p', { className: 'meta', textContent: [r.single && r.type === 'anime' ? 'Filme de anime' : TYPES[r.type], r.year].filter(Boolean).join(', ') }),
-        r.about ? el('p', { className: 'about', textContent: r.about }) : null,
+        readyAbout(r) ? el('p', { className: 'about', textContent: r.about }) : null,
         have
           ? el('p', { className: 'progress-text', textContent: `Já tá em “${STATUS[have.status].label}”` })
           : el('div', { className: 'actions' }, add('want'), add('watching'), add('done'))));
@@ -1130,8 +1267,8 @@ function openEdit(id) {
   if (!i) return;
   editingId = id;
   $('editTitle').textContent = i.title;
-  $('editAbout').textContent = i.about;
-  $('editAbout').hidden = !i.about;
+  $('editAbout').textContent = readyAbout(i);
+  $('editAbout').hidden = !readyAbout(i);
   form.status.value = i.status;
   $('editNumbers').hidden = i.single;
   $('editNumbers').querySelectorAll('input').forEach((n) => { n.disabled = i.single; });
@@ -1200,8 +1337,6 @@ $('deleteBtn').onclick = () => {
 
 const BACKUP_KEY = 'uaitch.copia';
 const DAY = 864e5;
-const remember = (key, value) => { try { localStorage.setItem(key, value); } catch { /* sem armazenamento, só não lembra */ } };
-const recall = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
 
 function needsBackup() {
   if (items.length < 3 || sync?.token) return false;
