@@ -36,7 +36,8 @@ jobs:
         if: always()
         with: { name: fotos-android, path: fotos }
   ios:
-    runs-on: macos-latest
+    # Os Macs mais novos do GitHub às vezes ficam sem vaga: este é o que costuma ter.
+    runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
