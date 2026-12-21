@@ -67,6 +67,8 @@ function cleanItem(raw) {
     runtime: int(raw.runtime, 1, null),
     genres: (Array.isArray(raw.genres) ? raw.genres : []).filter((g) => typeof g === 'string').slice(0, 10),
     where: typeof raw.where === 'string' ? raw.where.slice(0, 80) : '',
+    whereAuto: typeof raw.whereAuto === 'string' ? raw.whereAuto.slice(0, 80) : '',
+    about: typeof raw.about === 'string' ? raw.about.slice(0, 1500) : '',
     rewatches: int(raw.rewatches, 0, 0),
     history: (Array.isArray(raw.history) ? raw.history : [])
       .filter((h) => Number(h?.t) > 0)
@@ -91,6 +93,7 @@ let view = 'lists';
 let editingId = null;
 const busy = new Set();
 
+const fold = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const find = (id) => items.find((i) => i.id === id);
 
 function save() {
@@ -170,7 +173,7 @@ async function advance(id) {
 
   // Obra em lançamento: confere se saiu episódio novo antes de dizer que cabô.
   const stale = Date.now() - i.synced > 36e5;
-  if (!i.ended && stale && (atEnd(i) || currentSeason(i)?.count === null) && /^(tvmaze|anilist):/.test(id)) {
+  if (!i.ended && stale && (atEnd(i) || currentSeason(i)?.count === null) && isCatalog(i)) {
     busy.add(id);
     render();
     let fresh = null;
@@ -235,7 +238,7 @@ function watchAgain(id) {
 
 async function getJSON(url, options) {
   const r = await fetch(url, { signal: AbortSignal.timeout(12000), ...options });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status });
   return r.json();
 }
 
@@ -266,6 +269,58 @@ function animeProgress(m) {
   };
 }
 
+/* TMDB: opcional, com a chave da própria pessoa. Fica fora das listas e da cópia. */
+const TMDB_KEY = 'uaitch.tmdb';
+let tmdbKey = '';
+try { tmdbKey = localStorage.getItem(TMDB_KEY) || ''; } catch { /* sem armazenamento, segue sem chave */ }
+
+function tmdb(path, params = {}, key = tmdbKey) {
+  const url = new URL(`https://api.themoviedb.org/3/${path}`);
+  url.search = new URLSearchParams({ language: 'pt-BR', ...params });
+  // O token longo vai no cabeçalho; a chave curta só é aceita no endereço.
+  if (key.includes('.')) return getJSON(url, { headers: { Authorization: `Bearer ${key}` } });
+  url.searchParams.set('api_key', key);
+  return getJSON(url);
+}
+
+const tmdbPoster = (path) => (path ? `https://image.tmdb.org/t/p/w342${path}` : '');
+
+function tmdbResult(kind, r) {
+  const movie = kind === 'movie';
+  return {
+    id: `tmdb-${kind}:${r.id}`, type: movie ? 'filme' : 'serie', title: (movie ? r.title : r.name) || r.original_title || r.original_name,
+    year: Number((movie ? r.release_date : r.first_air_date)?.slice(0, 4)) || null,
+    poster: tmdbPoster(r.poster_path), about: r.overview || '', ended: movie,
+  };
+}
+
+async function tmdbProgress(kind, ref) {
+  const d = await tmdb(`${kind}/${ref}`, { append_to_response: 'watch/providers' });
+  const providers = d['watch/providers']?.results?.BR?.flatrate || [];
+  const { title, year, poster, about } = tmdbResult(kind, d);
+  const common = {
+    title, year, poster, about, synced: Date.now(), meta: true,
+    genres: (d.genres || []).map((g) => g.name),
+    where: providers.map((p) => p.provider_name).filter((n) => !/with ads|com anúncios|channel/i.test(n)).slice(0, 3).join(', '),
+  };
+  if (kind === 'movie') return { ...common, runtime: d.runtime || null, ended: true, next: null };
+
+  const ended = d.status === 'Ended' || d.status === 'Canceled';
+  const last = d.last_episode_to_air;
+  const seasons = (d.seasons || [])
+    .filter((s) => s.season_number > 0 && last && s.season_number <= last.season_number)
+    .map((s) => ({ n: s.season_number, count: s.season_number === last.season_number ? last.episode_number : s.episode_count }))
+    .sort((a, b) => a.n - b.n);
+  if (!seasons.length) seasons.push({ n: 1, count: ended ? null : 0 });
+  const n = d.next_episode_to_air;
+  return {
+    ...common, seasons, ended,
+    runtime: d.episode_run_time?.[0] || last?.runtime || null,
+    // O TMDB só informa o dia: vale até o fim dele.
+    next: n?.air_date ? { t: new Date(`${n.air_date}T23:59:00`).getTime(), s: n.season_number, e: n.episode_number, exact: false } : null,
+  };
+}
+
 // Conta só os episódios que já foram ao ar.
 async function fetchProgress(id) {
   const [source, ref] = id.split(':');
@@ -273,6 +328,7 @@ async function fetchProgress(id) {
     const d = await anilist(`query($id:Int){Media(id:$id){${ANIME_FIELDS}}}`, { id: Number(ref) });
     return animeProgress(d.Media);
   }
+  if (source === 'tmdb-tv' || source === 'tmdb-movie') return tmdbProgress(source.slice(5), ref);
   if (source !== 'tvmaze') return {};
   const show = await getJSON(`https://api.tvmaze.com/shows/${ref}?embed=episodes`);
   const ended = show.status === 'Ended';
@@ -297,16 +353,17 @@ async function fetchProgress(id) {
 
 // Atualiza o que veio do catálogo sem pisar no que a pessoa escreveu.
 function applyFresh(i, fresh) {
-  const where = i.where || fresh.where;
-  Object.assign(i, cleanItem({ ...i, ...fresh, where }));
+  const untouched = !i.where || i.where === i.whereAuto;
+  const auto = fresh.where ?? i.whereAuto;
+  Object.assign(i, cleanItem({ ...i, ...fresh, poster: fresh.poster || i.poster, where: untouched ? auto : i.where, whereAuto: auto }));
 }
 
 let refreshing = false;
 async function refreshAll(force = false) {
   if (refreshing || !navigator.onLine) return force && toast(refreshing ? 'Já tô conferino, espera um cadim.' : 'Cê tá sem internet.');
   const now = Date.now();
-  const due = items.filter((i) => isCatalog(i) && i.status !== 'dropped'
-    && (!i.meta || (!i.ended && (force || now - i.synced > 12 * 36e5 || (i.next && i.next.t < now && now - i.synced > 6e5)))));
+  const due = items.filter((i) => isCatalog(i) && i.status !== 'dropped' && (tmdbKey || !i.id.startsWith('tmdb-'))
+    && (!i.meta || (i.id.startsWith('tmdb-') && now - i.synced > 30 * 864e5) || (!i.ended && (force || now - i.synced > 12 * 36e5 || (i.next && i.next.t < now && now - i.synced > 6e5)))));
   if (!due.length) return force && toast('Tá tudo em dia, sô!');
   refreshing = true;
   render();
@@ -322,9 +379,9 @@ async function refreshAll(force = false) {
     } catch { failed += ids.length; }
   }
   // O TVmaze aceita cerca de 20 pedidos a cada 10 segundos.
-  for (const { id } of due.filter((i) => i.id.startsWith('tvmaze:'))) {
+  for (const { id } of due.filter((i) => !i.id.startsWith('anilist:'))) {
     try { apply(id, await fetchProgress(id)); } catch { failed++; }
-    await new Promise((r) => setTimeout(r, 600));
+    await new Promise((r) => setTimeout(r, id.startsWith('tvmaze:') ? 600 : 100));
   }
 
   refreshing = false;
@@ -335,6 +392,7 @@ async function refreshAll(force = false) {
 
 const search = {
   async serie(q) {
+    if (tmdbKey) return (await tmdb('search/tv', { query: q })).results.map((r) => tmdbResult('tv', r));
     const r = await getJSON(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(q)}`);
     return r.map(({ show: s }) => ({
       id: `tvmaze:${s.id}`, type: 'serie', title: s.name,
@@ -342,6 +400,7 @@ const search = {
     }));
   },
   async filme(q) {
+    if (tmdbKey) return (await tmdb('search/movie', { query: q, region: 'BR' })).results.map((r) => tmdbResult('movie', r));
     const params = new URLSearchParams({
       action: 'query', generator: 'search', gsrsearch: `${q} filme`, gsrlimit: '20',
       prop: 'pageimages|description', piprop: 'thumbnail', pithumbsize: '300', pilimit: '20',
@@ -534,7 +593,6 @@ function renderLists() {
     el('button', { type: 'button', 'aria-pressed': String(key === tab), onclick: () => { tab = key; render(); $('tabs').querySelector('[aria-pressed=true]').focus(); } },
       s.label, el('span', { textContent: items.filter((i) => i.status === key).length }))));
 
-  const fold = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   const text = fold($('filterText').value.trim());
   const type = $('filterType').value;
   const inTab = items.filter((i) => i.status === tab);
@@ -609,7 +667,7 @@ async function runSearch() {
   $('manualAdd').hidden = !q;
   $('manualAdd').textContent = `Num achou? Pôr “${q}” na mão`;
   if (q.length < 2) {
-    $('searchStatus').textContent = type === 'filme' ? 'Digite o nome do filme.' : 'Digite o nome. Se num achar em português, tente o título original.';
+    $('searchStatus').textContent = type === 'filme' || (tmdbKey && type === 'serie') ? `Digite o nome ${type === 'filme' ? 'do filme' : 'da série'}.` : 'Digite o nome. Se num achar em português, tente o título original.';
     return;
   }
   $('searchStatus').textContent = 'Procurano…';
@@ -619,14 +677,15 @@ async function runSearch() {
     found = r;
     $('searchStatus').textContent = r.length ? '' : 'Num achei nada. Tente o título original ou ponha na mão.';
     renderResults();
-  } catch {
-    if (run === searchRun) $('searchStatus').textContent = 'O catálogo num respondeu. Confira a internet e tente de novo, ou ponha na mão.';
+  } catch (err) {
+    if (run !== searchRun) return;
+    $('searchStatus').textContent = err.status === 401 ? 'O TMDB num aceitou sua chave. Confira em “Catálogo em português”, no fim da página.' : 'O catálogo num respondeu. Confira a internet e tente de novo, ou ponha na mão.';
   }
 }
 
 function renderResults() {
   $('results').replaceChildren(...found.map((r) => {
-    const have = find(r.id);
+    const have = find(r.id) || (r.id.startsWith('tmdb-') && items.find((i) => i.type === r.type && i.year === r.year && fold(i.title) === fold(r.title)));
     const add = (status) => el('button', {
       type: 'button', textContent: STATUS[status].label, 'aria-label': `Pôr ${r.title} em ${STATUS[status].label}`,
       disabled: busy.has(r.id), onclick: () => addItem(r, status),
@@ -636,6 +695,7 @@ function renderResults() {
       el('div', { className: 'body' },
         el('h3', { textContent: r.title }),
         el('p', { className: 'meta', textContent: [r.single && r.type === 'anime' ? 'Filme de anime' : TYPES[r.type], r.year].filter(Boolean).join(', ') }),
+        r.about ? el('p', { className: 'about', textContent: r.about }) : null,
         have
           ? el('p', { className: 'progress-text', textContent: `Já tá em “${STATUS[have.status].label}”` })
           : el('div', { className: 'actions' }, add('want'), add('watching'), add('done'))));
@@ -648,18 +708,18 @@ async function addItem(result, status) {
   renderResults();
   let extra = {};
   let failed = false;
-  if (result.id.startsWith('tvmaze:')) {
+  if (/^(tvmaze|tmdb-tv|tmdb-movie):/.test(result.id)) {
     try { extra = await fetchProgress(result.id); } catch { failed = true; }
   }
   busy.delete(result.id);
   const before = snapshot();
-  const item = cleanItem({ ...result, ...extra, status, updated: Date.now() });
+  const item = cleanItem({ ...result, ...extra, whereAuto: extra.where ?? result.where, status, updated: Date.now() });
   // Pode ter sido visto há anos: não entra no diário de hoje.
   if (status === 'done') finish(item, false);
   items.push(item);
   tab = status;
   view = 'lists';
-  commit(failed ? `${item.title} entrou, mas sem o total de episódios` : `${item.title} foi pra “${STATUS[status].label}”`, before);
+  commit(failed ? `${item.title} entrou, mas faltou parte dos dados` : `${item.title} foi pra “${STATUS[status].label}”`, before);
   renderResults();
 }
 
@@ -671,7 +731,7 @@ $('ratings').append(...RATINGS.map((text, n) =>
   el('label', {}, el('input', { type: 'radio', name: 'rating', value: String(n), 'aria-label': n ? `${n}, ${text}` : 'Sem nota' }), el('span', { textContent: n || '–' }))));
 
 const showRating = () => { $('ratingText').textContent = RATINGS[form.rating.value] || 'Sem nota'; };
-const isCatalog = (i) => /^(tvmaze|anilist):/.test(i.id);
+const isCatalog = (i) => /^(tvmaze|anilist|tmdb-tv|tmdb-movie):/.test(i.id);
 
 function limitEpisode() {
   const i = find(editingId);
@@ -686,6 +746,8 @@ function openEdit(id) {
   if (!i) return;
   editingId = id;
   $('editTitle').textContent = i.title;
+  $('editAbout').textContent = i.about;
+  $('editAbout').hidden = !i.about;
   form.status.value = i.status;
   $('editNumbers').hidden = i.single;
   $('editNumbers').querySelectorAll('input').forEach((n) => { n.disabled = i.single; });
@@ -778,7 +840,108 @@ $('importFile').onchange = async (e) => {
   commit(`Títulos trazidos da cópia: ${incoming.length}`, before);
 };
 
+/* ---------- Chave do TMDB ---------- */
+
+const linkable = () => items.filter((i) => /^(tvmaze|wikipedia):/.test(i.id));
+
+function showTmdb() {
+  $('tmdbHint').hidden = Boolean(tmdbKey);
+  $('tmdbCredits').hidden = !tmdbKey && !items.some((i) => i.id.startsWith('tmdb-'));
+  $('tmdbRemove').hidden = !tmdbKey;
+  $('tmdbSave').textContent = tmdbKey ? 'Trocar a chave' : 'Ligar';
+  const n = linkable().length;
+  $('linkBtn').hidden = !tmdbKey || !n;
+  $('linkBtn').textContent = `Passar ${n} título${n > 1 ? 's' : ''} da lista pro português`;
+}
+
+function openTmdb() {
+  $('addDialog').close();
+  $('tmdbForm').key.value = '';
+  $('tmdbStatus').textContent = tmdbKey ? 'O catálogo em português tá ligado.' : '';
+  showTmdb();
+  $('tmdbDialog').showModal();
+}
+
+$('tmdbForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const status = $('tmdbStatus');
+  const key = $('tmdbForm').key.value.trim().replace(/^Bearer\s+/i, '');
+  if (!key) { status.textContent = 'Cole a chave primeiro.'; return; }
+  $('tmdbSave').disabled = true;
+  status.textContent = 'Conferino a chave…';
+  try {
+    await tmdb('authentication', {}, key);
+    localStorage.setItem(TMDB_KEY, key);
+    tmdbKey = key;
+    $('tmdbForm').key.value = '';
+    status.textContent = 'Deu certo! O catálogo em português tá ligado.';
+  } catch (err) {
+    status.textContent = err.status === 401 ? 'O TMDB num aceitou essa chave. Confira se copiou inteira.' : 'Num consegui falar com o TMDB. Confira a internet e tente de novo.';
+  }
+  $('tmdbSave').disabled = false;
+  showTmdb();
+});
+
+$('tmdbRemove').onclick = () => {
+  localStorage.removeItem(TMDB_KEY);
+  tmdbKey = '';
+  $('tmdbStatus').textContent = 'Chave removida deste aparelho. Suas listas continuam aqui.';
+  showTmdb();
+};
+
+// Acha o mesmo título no TMDB. Na dúvida, devolve null e o item fica como está.
+async function findOnTmdb(i) {
+  const [source, ref] = i.id.split(':');
+  if (source === 'tvmaze') {
+    const show = await getJSON(`https://api.tvmaze.com/shows/${ref}`);
+    for (const [type, value] of [['imdb_id', show.externals?.imdb], ['tvdb_id', show.externals?.thetvdb]]) {
+      if (!value) continue;
+      const hit = (await tmdb(`find/${value}`, { external_source: type })).tv_results?.[0];
+      if (hit) return { id: `tmdb-tv:${hit.id}`, channel: show.webChannel?.name || show.network?.name || '' };
+    }
+    return null;
+  }
+  const { results } = await tmdb('search/movie', { query: i.title });
+  const hit = results.find((r) => Math.abs(Number(r.release_date?.slice(0, 4)) - i.year) <= 1
+    && [r.title, r.original_title].some((t) => fold(t || '') === fold(i.title)));
+  return hit && i.year ? { id: `tmdb-movie:${hit.id}`, channel: '' } : null;
+}
+
+$('linkBtn').onclick = async () => {
+  const todo = linkable().map((i) => i.id);
+  const before = snapshot();
+  let moved = 0;
+  $('linkBtn').disabled = true;
+  for (const [k, id] of todo.entries()) {
+    $('tmdbStatus').textContent = `Passano ${k + 1} de ${todo.length}…`;
+    try {
+      const old = find(id);
+      const target = old && await findOnTmdb(old);
+      if (!target || find(target.id)) continue;
+      const fresh = await fetchProgress(target.id);
+      const i = find(id);
+      if (!i) continue;
+      // Se a divisão de temporadas for outra, mudar bagunçaria o episódio marcado.
+      const season = i.single || fresh.seasons.find((s) => s.n === i.season);
+      if (!season || (!i.single && season.count !== null && i.ep > season.count)) continue;
+      if (i.where === target.channel) i.whereAuto = i.where;
+      applyFresh(i, fresh);
+      i.id = target.id;
+      moved++;
+    } catch { /* fica no catálogo antigo */ }
+    await new Promise((r) => setTimeout(r, id.startsWith('tvmaze:') ? 500 : 100));
+  }
+  $('linkBtn').disabled = false;
+  const left = todo.length - moved;
+  $('tmdbStatus').textContent = left ? `Num achei com certeza no TMDB: ${left}. Esses continuam do jeito que tavam.` : '';
+  showTmdb();
+  if (moved) commit(`Títulos passados pro português: ${moved}`, before);
+};
+
 /* ---------- Eventos ---------- */
+
+document.querySelectorAll('[data-tmdb]').forEach((b) => { b.onclick = openTmdb; });
+showTmdb();
 
 $('openAdd').onclick = openAdd;
 $('query').oninput = queueSearch;

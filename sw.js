@@ -18,8 +18,8 @@ self.addEventListener('activate', (e) => {
     .then(() => self.clients.claim()));
 });
 
-async function fromNetwork(request, key) {
-  const response = await fetch(request);
+async function fromNetwork(request, key, options) {
+  const response = await fetch(request, options);
   if (response.ok) await (await caches.open(CACHE)).put(key, response.clone());
   return response;
 }
@@ -27,7 +27,8 @@ async function fromNetwork(request, key) {
 // Tenta a versão nova primeiro; sem sinal ou com sinal ruim, usa a guardada.
 async function appFile(event) {
   const key = event.request.mode === 'navigate' ? './' : event.request;
-  const network = fromNetwork(event.request, key);
+  // no-cache: confere com o servidor, para nunca misturar arquivos de versões diferentes.
+  const network = fromNetwork(event.request, key, { cache: 'no-cache' });
   event.waitUntil(network.catch(() => {}));
   const cached = await caches.match(key, { ignoreSearch: true });
   if (!cached) return network;

@@ -51,12 +51,18 @@
   <p>Suas listas ficam só neste aparelho. Faça uma cópia de vez em quando.</p>
   <div class="row">
     <button type="button" id="installBtn" hidden>Instalar o app</button>
+    <button type="button" id="tmdbBtn" data-tmdb>Catálogo em português</button>
     <button type="button" id="exportBtn">Baixar cópia</button>
     <button type="button" id="importBtn">Trazer cópia</button>
     <input type="file" id="importFile" accept=".json,application/json" hidden>
   </div>
   <p id="iosHint" hidden>Pra instalar no iPhone: abra no Safari, toque em Compartilhar e depois em Adicionar à Tela de Início.</p>
   <p class="credits">Dados de <a href="https://www.tvmaze.com" target="_blank" rel="noopener">TVmaze</a>, <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a> e <a href="https://pt.wikipedia.org" target="_blank" rel="noopener">Wikipédia</a>.</p>
+  <div class="credits" id="tmdbCredits" hidden>
+    <img src="https://www.themoviedb.org/assets/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg" alt="TMDB" height="12" loading="lazy">
+    <p lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+    <p>Onde assistir: dados do <a href="https://www.justwatch.com/br" target="_blank" rel="noopener">JustWatch</a>, via TMDB.</p>
+  </div>
 </footer>
 
 <dialog id="addDialog" aria-labelledby="addTitle">
@@ -73,6 +79,30 @@
   <p id="searchStatus" class="hint" role="status"></p>
   <div id="results"></div>
   <button type="button" id="manualAdd" hidden></button>
+  <button type="button" id="tmdbHint" data-tmdb>Buscar com títulos em português</button>
+</dialog>
+
+<dialog id="tmdbDialog" aria-labelledby="tmdbTitle">
+  <form id="tmdbForm" method="dialog">
+    <div class="dialog-head">
+      <h2 id="tmdbTitle">Catálogo em português</h2>
+      <button type="button" class="close" data-close aria-label="Fechar">✕</button>
+    </div>
+    <p>Com uma chave gratuita do TMDB, séries e filmes vêm com título e sinopse em português, duração e onde assistir no Brasil. Animes continuam pelo AniList.</p>
+    <ol>
+      <li>Crie uma conta em <a href="https://www.themoviedb.org/signup" target="_blank" rel="noopener">themoviedb.org</a> e confirme o e-mail.</li>
+      <li>Abra <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Configurações, API</a> e peça uma chave de uso pessoal.</li>
+      <li>Copie o token de leitura ou a chave da API e cole aqui.</li>
+    </ol>
+    <label class="field">Sua chave <input type="password" name="key" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+    <p class="hint">A chave fica só neste aparelho e não vai na cópia das listas. Só o TMDB recebe ela.</p>
+    <p id="tmdbStatus" role="status"></p>
+    <button type="button" id="linkBtn" hidden></button>
+    <div class="row end">
+      <button type="button" class="danger" id="tmdbRemove" hidden>Tirar a chave</button>
+      <button type="submit" class="primary" id="tmdbSave">Ligar</button>
+    </div>
+  </form>
 </dialog>
 
 <dialog id="editDialog" aria-labelledby="editTitle">
@@ -81,6 +111,7 @@
       <h2 id="editTitle"></h2>
       <button type="button" class="close" data-close aria-label="Fechar">✕</button>
     </div>
+    <p id="editAbout" class="about"></p>
     <label class="field">Lista <select name="status" id="editStatus"></select></label>
     <div class="numbers" id="editNumbers">
       <label class="field" id="seasonField">Temporada <input type="number" name="season" min="1" step="1" required></label>
