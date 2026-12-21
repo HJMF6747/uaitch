@@ -5,9 +5,19 @@
 
 /* ---------- Leitura dos arquivos ---------- */
 
+const MAX_BYTES = 100 * 1024 * 1024;
+
 async function inflate(bytes, format) {
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format)).getReader();
+  const chunks = [];
+  let size = 0;
+  for (let r = await reader.read(); !r.done; r = await reader.read()) {
+    size += r.value.length;
+    // Um arquivo pequeno pode virar gigante ao abrir e travar o celular.
+    if (size > MAX_BYTES) { reader.cancel(); throw new Error('grande'); }
+    chunks.push(r.value);
+  }
+  return new Uint8Array(await new Blob(chunks).arrayBuffer());
 }
 
 async function unzip(bytes) {
@@ -36,6 +46,7 @@ async function unzip(bytes) {
 }
 
 async function readFiles(file) {
+  if (file.size > MAX_BYTES) throw new Error('grande');
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (bytes[0] === 0x50 && bytes[1] === 0x4b) return unzip(bytes);
   const plain = bytes[0] === 0x1f && bytes[1] === 0x8b ? await inflate(bytes, 'gzip') : bytes;
@@ -277,7 +288,7 @@ async function importAny(file) {
   try {
     files = await readFiles(file);
   } catch {
-    return toast('Num consegui abrir esse arquivo. Confira se ele baixou inteiro.');
+    return toast('Num consegui abrir esse arquivo. Ele pode tá incompleto ou ser grande demais.');
   }
   if (files.length === 1 && /^\s*\{/.test(files[0].text)) {
     let data = null;

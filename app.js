@@ -87,11 +87,15 @@ let deleted = {};
 const cleanDeleted = (raw) => Object.fromEntries(Object.entries(raw && typeof raw === 'object' ? raw : {}).filter(([, t]) => Number(t) > 0).map(([k, t]) => [k, Number(t)]));
 
 function load() {
+  let text = null;
   try {
-    const data = JSON.parse(localStorage.getItem(KEY));
+    text = localStorage.getItem(KEY);
+    const data = JSON.parse(text);
     deleted = cleanDeleted(data?.deleted);
     return Array.isArray(data?.items) ? data.items.map(cleanItem).filter(Boolean) : [];
   } catch {
+    // Dados estragados: guarda como estavam, porque o próximo salvamento escreveria por cima.
+    try { if (text) localStorage.setItem(`${KEY}.estragado`, text); } catch { /* sem espaço */ }
     return [];
   }
 }
@@ -1242,8 +1246,15 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
 // Pede ao navegador para não apagar as listas quando faltar espaço.
 if (items.length) navigator.storage?.persist?.().catch(() => {});
 
-// Chamado no fim do index.html, quando os outros arquivos já carregaram.
+// Chamado no fim do sync.js, quando os outros arquivos já carregaram.
 async function startApp() {
+  // Dentro da página de outra pessoa, um clique poderia ser enganado: só oferece abrir o app de verdade.
+  if (window.top !== window) {
+    document.body.replaceChildren(el('a', { href: location.href, target: '_blank', rel: 'noopener', textContent: 'Abrir o Uaitch' }));
+    return;
+  }
+  // Pede ao navegador para não apagar as listas quando faltar espaço.
+  if (items.length) navigator.storage?.persist?.().catch(() => {});
   render();
   await syncNow();
   await refreshAll();

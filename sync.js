@@ -165,3 +165,6 @@ $('syncStop').onclick = () => {
 };
 window.addEventListener('online', () => syncNow());
 showSync();
+
+// Este é o último arquivo a carregar: daqui em diante tudo existe.
+startApp();
