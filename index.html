@@ -17,7 +17,6 @@
 <meta name="theme-color" content="#0c1330" media="(prefers-color-scheme: dark)">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" crossorigin href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;600;800&display=swap">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -46,6 +45,7 @@
     <select id="filterTag" aria-label="Suas listas" hidden></select>
     <select id="sort" aria-label="Ordem">
       <option value="recent">Mais recentes</option>
+      <option value="ready">Dá pra vê agora</option>
       <option value="title">Título, A a Z</option>
       <option value="rating">Maior nota</option>
     </select>
@@ -58,7 +58,7 @@
   <div id="backupHint" class="notice" hidden>
     <p>Faz tempo que cê num guarda uma cópia das listas. Se o celular quebrar, elas vão junto.</p>
     <div class="row">
-      <button type="button" class="primary" id="backupNow">Baixar cópia</button>
+      <button type="button" class="primary" id="backupNow">Guardar cópia</button>
       <button type="button" id="backupLater">Depois</button>
     </div>
   </div>
@@ -78,8 +78,9 @@
     <button type="button" id="tmdbBtn" data-tmdb>Catálogo em português</button>
     <button type="button" id="servicesBtn">Meus streamings</button>
     <button type="button" id="syncBtn"></button>
-    <button type="button" id="exportBtn">Baixar cópia</button>
-    <button type="button" id="importBtn">Trazer listas</button>
+    <button type="button" id="exportBtn">Guardar cópia</button>
+    <button type="button" id="importBtn">Trazer cópia ou listas de outro app</button>
+    <button type="button" id="copiesBtn">Voltar atrás</button>
     <input type="file" id="importFile" accept=".json,.zip,.csv,.xml,.gz" hidden>
   </div>
   <p id="iosHint" hidden>Pra instalar no iPhone: abra no Safari, toque em Compartilhar e depois em Adicionar à Tela de Início.</p>
@@ -89,6 +90,36 @@
     <p lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
     <p>Onde assistir: dados do <a href="https://www.justwatch.com/br" target="_blank" rel="noopener">JustWatch</a>, via TMDB.</p>
   </div>
+</dialog>
+
+<dialog id="copiesDialog" aria-labelledby="copiesTitle">
+  <div class="dialog-head">
+    <h2 id="copiesTitle">Voltar atrás</h2>
+    <button type="button" class="close" data-close aria-label="Fechar">✕</button>
+  </div>
+  <p>O app guarda sozinho uma cópia por dia de uso. Se algo saiu errado, volte pra uma delas.</p>
+  <p class="notice" id="copiesEmpty">Ainda num tem cópia guardada.</p>
+  <div id="copiesList"></div>
+  <p class="hint">Elas ficam só neste aparelho. Pra se garantir se ele quebrar, use “Guardar cópia”.</p>
+</dialog>
+
+<dialog id="dayDialog" aria-labelledby="dayTitle">
+  <form id="dayForm">
+    <div class="dialog-head">
+      <h2 id="dayTitle">Quando foi?</h2>
+      <button type="button" class="close" data-close aria-label="Fechar">✕</button>
+    </div>
+    <p id="dayName"></p>
+    <div class="row">
+      <button type="button" id="dayBefore">Foi ontem</button>
+      <button type="button" id="dayToday">Foi hoje</button>
+    </div>
+    <label class="field">Outra data <input type="date" id="dayDate" min="1950-01-01" required></label>
+    <div class="row end">
+      <button type="button" data-close>Cancelar</button>
+      <button type="submit" class="primary">Salvar</button>
+    </div>
+  </form>
 </dialog>
 
 <dialog id="servicesDialog" aria-labelledby="servicesTitle">
@@ -134,12 +165,13 @@
       <p id="recapEmpty" class="notice" hidden></p>
       <button type="button" class="primary wide" id="recapShare"></button>
       <label class="pick" id="recapNamesField"><input type="checkbox" id="recapNames" checked><span>Mostrar os nomes dos títulos</span></label>
-      <p class="hint" id="recapNote"></p>
+      <p class="hint" id="recapNote" role="status"></p>
     </div>
     <div class="recap-side">
       <label class="field" id="recapYearField">Ano <select id="recapYear"></select></label>
       <h3 id="recapAsk"></h3>
       <p class="hint">O que cê marcou no app já vem ligado. Ligue o que viu antes de usar o Uaitch e desligue o que é de outro ano.</p>
+      <input type="search" id="recapFind" placeholder="Procurar título" aria-label="Procurar título" hidden>
       <div id="recapList" class="recap-list" role="group" aria-labelledby="recapAsk"></div>
     </div>
   </div>
@@ -150,6 +182,7 @@
     <h2 id="addTitle">O que cê quer vê?</h2>
     <button type="button" class="close" data-close aria-label="Fechar">✕</button>
   </div>
+  <input type="search" id="query" placeholder="Nome do título" aria-label="Nome do título" autocomplete="off">
   <div class="segments kinds" role="radiogroup" aria-label="Tipo do título">
     <label><input type="radio" name="addType" value="serie" checked><span>Série</span></label>
     <label><input type="radio" name="addType" value="filme"><span>Filme</span></label>
@@ -161,7 +194,6 @@
   <button type="button" id="printBtn" class="wide">Achar pelo print</button>
   <button type="button" id="scanBtn" class="wide" hidden>Fotografar o código de barras</button>
   <input type="file" id="scanFile" accept="image/*" capture="environment" hidden>
-  <input type="search" id="query" placeholder="Nome do título" aria-label="Nome do título" autocomplete="off">
   <p id="searchStatus" class="hint" role="status"></p>
   <div id="results"></div>
   <button type="button" id="manualAdd" hidden></button>
@@ -279,6 +311,7 @@
       <div id="tagBoxes" class="tag-boxes"></div>
       <label class="field sub">Criar lista nova <input type="text" name="newTag" maxlength="40" placeholder="Pra vê com a família"></label>
     </fieldset>
+    <label class="field"><span id="againLabel">Quantas vezes já tinha visto antes</span> <input type="number" name="again" min="0" max="999" step="1" inputmode="numeric" placeholder="Nenhuma"></label>
     <label class="field">Anotações <textarea name="notes" rows="3" maxlength="2000" placeholder="Quem indicou, o que cê achou…"></textarea></label>
     <div class="row end save-row">
       <button type="button" class="danger" id="deleteBtn">Tirar da lista</button>

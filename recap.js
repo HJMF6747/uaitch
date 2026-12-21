@@ -6,6 +6,7 @@ const yearOf = (t) => new Date(t).getFullYear();
 let recapYear = 0;
 let recapFile = null;
 let recapRun = 0;
+let recapTimer;
 
 // Quanto cada anotação do diário andou. As antigas só guardavam o lugar, então a conta sai da
 // diferença para a anterior; sem anterior, vale 1, pra não contar o que foi visto antes do app.
@@ -31,9 +32,11 @@ function recapOf(i, year) {
   let done = mine.some((h) => h.done);
   if (picked) {
     // A pessoa disse que foi neste ano: vale tudo o que já viu, menos o que veio depois.
-    const seen = i.status === 'done' && !hasNew(i) && !i.single ? totals(i)?.total ?? seenCount(i) : seenCount(i);
-    n = Math.max(n, seen - later.reduce((sum, h) => sum + h.n, 0));
-    done = done || (i.status === 'done' && !later.some((h) => h.done));
+    // As outras vezes entram na conta, senão começar de novo apagaria o ano em que viu.
+    const full = i.single ? 1 : totals(i)?.total ?? 0;
+    const seen = i.status === 'done' && !hasNew(i) && !i.single ? full || seenCount(i) : seenCount(i);
+    n = Math.max(n, Math.min(Math.max(full, seen), seen + i.rewatches * full - later.reduce((sum, h) => sum + h.n, 0)));
+    done = done || i.rewatches + (i.status === 'done' ? 1 : 0) > later.filter((h) => h.done).length;
   }
   return { i, n, done, auto, on: picked ?? auto, days: mine.map((h) => dayStart(h.t)) };
 }
@@ -197,6 +200,8 @@ async function renderRecap() {
 function renderRecapList() {
   const all = items.map((i) => recapOf(i, recapYear)).filter((x) => x.auto || x.i.status === 'done' || seenCount(x.i) || x.i.recap[recapYear] !== undefined)
     .sort((a, b) => b.auto - a.auto || a.i.title.localeCompare(b.i.title, 'pt-BR'));
+  $('recapFind').value = '';
+  $('recapFind').hidden = all.length < 12;
   $('recapAsk').textContent = `O que cê viu ou leu em ${recapYear}?`;
   $('recapList').replaceChildren(...all.map(({ i, on, auto }) => el('label', { className: 'pick' },
     el('input', { type: 'checkbox', checked: on, onchange: (e) => pickRecap(i.id, e.target.checked, auto) }),
@@ -211,7 +216,16 @@ function pickRecap(id, on, auto) {
   // Só o bastante pra valer na sincronização, sem mudar a ordem da lista.
   i.updated++;
   save();
-  renderRecap();
+  // A imagem é pesada: espera a pessoa parar de marcar.
+  recapFile = null;
+  $('recapShare').disabled = true;
+  clearTimeout(recapTimer);
+  recapTimer = setTimeout(renderRecap, 300);
+}
+
+function filterRecap() {
+  const q = fold($('recapFind').value.trim());
+  for (const row of $('recapList').children) row.hidden = !fold(row.textContent).includes(q);
 }
 
 function openRecap() {
@@ -229,6 +243,9 @@ function openRecap() {
 
 $('recapYear').onchange = () => { recapYear = Number($('recapYear').value); renderRecapList(); renderRecap(); };
 $('recapNames').onchange = renderRecap;
+$('recapFind').oninput = filterRecap;
+// As metas ficam atrás desta janela e usam a mesma conta.
+$('recapDialog').addEventListener('close', () => { if (view === 'stats') render(); });
 $('recapShare').onclick = () => { if (recapFile) deliverFile(recapFile); };
 
 /* ---------- Metas do ano ---------- */

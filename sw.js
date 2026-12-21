@@ -2,14 +2,25 @@
 
 // Faz o app abrir sem internet. As listas não passam por aqui: ficam no localStorage.
 const PREFIX = 'uaitch-';
-const CACHE = `${PREFIX}v13`;
+const CACHE = `${PREFIX}v14`;
 const SHELL = ['./', 'style.css', 'app.js', 'import.js', 'sync.js', 'notify.js', 'prints.js', 'recap.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-180.png'];
 const FONTS = ['https://fonts.googleapis.com', 'https://fonts.gstatic.com'];
 
+// O endereço com a versão fura qualquer cópia velha no caminho: o que entra aqui fica até a próxima versão.
+// Só guarda depois de ter tudo: ou entra a versão inteira, ou nada.
+async function fillShell() {
+  const files = await Promise.all(SHELL.map(async (url) => {
+    const response = await fetch(`${url}?${CACHE}`, { cache: 'reload' });
+    if (!response.ok) throw new Error(url);
+    return [url, new Response(await response.blob(), { headers: { 'Content-Type': response.headers.get('Content-Type') || '' } })];
+  }));
+  const cache = await caches.open(CACHE);
+  await Promise.all(files.map(([url, response]) => cache.put(url, response)));
+}
+let filling = null;
+
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE)
-    .then((c) => c.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' }))))
-    .then(() => self.skipWaiting()));
+  e.waitUntil(fillShell().then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -18,23 +29,26 @@ self.addEventListener('activate', (e) => {
     .then(() => self.clients.claim()));
 });
 
-async function fromNetwork(request, key, options) {
-  const response = await fetch(request, options);
+// A letra não muda: fica num cache que as versões novas do app não apagam.
+const LETTERS = 'letras-uaitch';
+async function fontFile(request) {
+  const cache = await caches.open(LETTERS);
+  const hit = await cache.match(request);
+  if (hit) return hit;
+  const response = await fetch(request);
   // Sem espaço para guardar, a página ainda tem que abrir.
-  if (response.ok) try { await (await caches.open(CACHE)).put(key, response.clone()); } catch { /* fica sem a cópia */ }
+  if (response.ok) try { await cache.put(request, response.clone()); } catch { /* fica sem a cópia */ }
   return response;
 }
 
-// Tenta a versão nova primeiro; sem sinal ou com sinal ruim, usa a guardada.
-async function appFile(event) {
-  const key = event.request.mode === 'navigate' ? './' : event.request;
-  // no-cache: confere com o servidor, para nunca misturar arquivos de versões diferentes.
-  const network = fromNetwork(event.request, key, { cache: 'no-cache' });
-  event.waitUntil(network.catch(() => {}));
-  const cached = await caches.match(key, { ignoreSearch: true });
-  if (!cached) return network;
-  const slow = new Promise((resolve) => setTimeout(resolve, 3000, cached));
-  return Promise.race([network.catch(() => cached), slow]);
+// Abre na hora com o que está guardado. Os arquivos de uma versão entram todos juntos na instalação, então nunca se misturam;
+// a versão nova baixa por trás e vale na próxima vez.
+async function appFile(request) {
+  const hit = await caches.match(request.mode === 'navigate' ? './' : request, { cacheName: CACHE, ignoreSearch: true });
+  if (hit) return hit;
+  // O celular apagou o guardado por falta de espaço: busca tudo de novo, por trás.
+  if (request.mode === 'navigate') filling ||= fillShell().catch(() => {}).then(() => { filling = null; });
+  return fetch(request, { cache: 'no-cache' });
 }
 
 /* ---------- Avisos de episódio ---------- */
@@ -95,8 +109,10 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method === 'POST' && own && pathname.endsWith('/receber-print')) return e.respondWith(receivePrints(e.request));
   if (e.request.method !== 'GET') return;
   if (own && pathname.includes('/ocr/')) return e.respondWith(readerFile(e.request));
-  if (own) e.respondWith(appFile(e));
+  if (own) {
+    e.respondWith(appFile(e.request).finally(() => { if (filling) e.waitUntil(filling); }));
+  }
   else if (FONTS.includes(origin)) {
-    e.respondWith(caches.match(e.request).then((hit) => hit || fromNetwork(e.request, e.request)));
+    e.respondWith(fontFile(e.request));
   }
 });

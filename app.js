@@ -57,6 +57,9 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+// A letra vem de outro site: pedida por aqui, um sinal ruim não segura a tela em branco.
+document.head.append(el('link', { rel: 'stylesheet', crossOrigin: 'anonymous', href: 'https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;600;800&display=swap' }));
+
 /* ---------- Dados ---------- */
 
 // Limites generosos para dados de verdade, mas que impedem um arquivo ruim de travar o app.
@@ -283,8 +286,32 @@ function finish(i, record = true, seen = seenCount(i)) {
 
 // Anota no diário, com o tanto que andou desde "seen".
 function note(i, seen, s, e, done = false) {
-  i.history.push({ t: Date.now(), s, e, done, n: Math.max(0, seenCount(i) - seen) });
+  const n = seenCount(i) - seen;
+  // Mudou de temporada sem saber o tamanho da anterior: vale o que andou na nova.
+  i.history.push({ t: Date.now(), s, e, done, n: n > 0 ? n : e ?? 0 });
 }
+
+// Voltou atrás: desconta do que foi anotado hoje. O diário dos outros dias fica como está.
+function rewind(i, seen) {
+  let back = seen - seenCount(i);
+  while (back > 0 && i.history.at(-1)?.t >= dayStart(Date.now())) {
+    const last = i.history.at(-1);
+    const n = last.n ?? 1;
+    if (n > back) return Object.assign(last, { s: i.season, e: i.ep, n: n - back, done: false });
+    back -= n;
+    i.history.pop();
+  }
+}
+
+// Tirou de “Cabô” no mesmo dia: foi engano, então não conta como terminado.
+function unfinish(i) {
+  const last = i.history.at(-1);
+  if (!last?.done || last.t < dayStart(Date.now())) return;
+  if (i.single || !last.n) i.history.pop();
+  else Object.assign(last, { s: i.season, e: i.ep, done: false });
+}
+
+const isAhead = (i, season, ep) => i.season > season || (i.season === season && i.ep > ep);
 
 async function advance(id) {
   if (busy.has(id)) return;
@@ -337,7 +364,10 @@ function setStatus(id, status) {
   if (!i) return;
   const before = snapshot();
   if (status === 'done') finish(i);
-  else i.status = status;
+  else {
+    if (i.status === 'done') unfinish(i);
+    i.status = status;
+  }
   i.updated = Date.now();
   commit(`${i.title} foi pra “${statusOf(i, status).label}”`, before);
 }
@@ -360,7 +390,7 @@ function markUntil(id, season, ep) {
     else { i.season = prev.n; i.ep = prev.count; }
     // Marcou vários de uma vez e tirou só o último: a anotação encolhe em vez de sumir.
     const last = i.history.at(-1);
-    if (last?.s === season && last.e === ep) {
+    if (last && ((last.s === season && last.e === ep) || (last.done && last.e === null))) {
       if (last.n > 1) Object.assign(last, { s: i.season, e: i.ep, n: last.n - 1, done: false });
       else i.history.pop();
     }
@@ -372,7 +402,10 @@ function markUntil(id, season, ep) {
     if (forward) {
       note(i, seen, season, ep);
       if (i.status !== 'done') i.status = 'watching';
-    } else i.status = 'watching';
+    } else {
+      rewind(i, seen);
+      i.status = 'watching';
+    }
   }
   i.updated = Date.now();
   if (atEnd(i) && i.ended) {
@@ -415,10 +448,14 @@ function markRead(id, ep, total) {
   i.season = s.n;
   i.ep = s.count === null ? ep : Math.min(ep, s.count);
   if (forward && i.ep) note(i, seen, s.n, i.ep);
+  else if (moved) rewind(i, seen);
   i.updated = Date.now();
   if (atEnd(i) && i.ended) {
     finish(i, false);
-    if (forward && !wasDone) i.history.at(-1).done = true;
+    if (!wasDone) {
+      if (forward) i.history.at(-1).done = true;
+      else note(i, seen, null, null, true);
+    }
     return commit(wasDone ? `${i.title}: ${progressText(i)}` : `Cabô ${i.title}! Que trem bão, sô.`, before);
   }
   if (moved && (i.ep || i.status !== 'want')) i.status = 'watching';
@@ -962,6 +999,25 @@ function posterLink(i) {
   return box;
 }
 
+// O que foi digitado e ainda não marcado aguenta a lista ser refeita.
+const pageDrafts = new Map();
+function pageField(i) {
+  const input = el('input', { type: 'number', min: '0', max: String(MAX_COUNT), step: '1', inputMode: 'numeric', placeholder: 'Página', value: pageDrafts.get(i.id) || '',
+    'aria-label': `Página em que parou: ${i.title}`, 'data-act': `page:${i.id}` });
+  const mark = () => {
+    if (!input.value) return input.focus();
+    if (!input.reportValidity()) return;
+    const total = i.seasons[0].count;
+    if (total !== null && Number(input.value) > total) return toast(`Esse livro tá com ${amount(i, total)}. Se o seu tem mais, abra ele e troque o total.`);
+    pageDrafts.delete(i.id);
+    markRead(i.id, Number(input.value));
+  };
+  input.oninput = () => pageDrafts.set(i.id, input.value);
+  input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); mark(); } };
+  return el('span', { className: 'page-field' }, input,
+    el('button', { type: 'button', className: 'primary', textContent: 'Marcar', 'aria-label': `Marcar página: ${i.title}`, onclick: mark, 'data-act': i.id }));
+}
+
 function mainAction(i) {
   const act = (label, run, primary = true) =>
     el('button', { type: 'button', className: primary ? 'primary' : '', textContent: label, 'aria-label': `${label}: ${i.title}`, onclick: run, 'data-act': i.id });
@@ -970,10 +1026,11 @@ function mainAction(i) {
   if (i.status === 'done') return act(isReading(i) ? 'Lê de novo' : 'Vê de novo', () => watchAgain(i.id), false);
   if (i.status === 'paused') return act(`Voltá a ${go}`, () => setStatus(i.id, 'watching'));
   if (i.status === 'dropped') return act('Dá outra chance', () => setStatus(i.id, 'watching'), false);
+  if (i.single && i.status === 'want') return act('Já vi', () => setStatus(i.id, 'done'));
   if (i.status === 'want') return act(`Começá a ${go}`, () => setStatus(i.id, 'watching'));
   if (i.single) return act('Já vi tudo', () => setStatus(i.id, 'done'));
   // Página não se marca de uma em uma.
-  if (i.type === 'livro') return act('Marcar página', () => { openTitle(i.id); $('episodes').querySelector('[name=readEp]')?.select(); });
+  if (i.type === 'livro') return pageField(i);
   const b = act(busy.has(i.id) ? 'Conferino…' : 'Mais um cadim', () => advance(i.id));
   b.disabled = busy.has(i.id);
   b.title = `Marca mais um ${unitOf(i).one}`;
@@ -1033,8 +1090,29 @@ const group = (title, children) => el('section', { className: 'group' }, el('h3'
 const emptyBox = (title, tip) => el('div', { className: 'empty' }, el('h2', { textContent: title }), el('p', { textContent: tip }));
 const head = (title, button) => el('div', { className: 'view-head' }, el('h2', { textContent: title }), button);
 
+// Marcar um episódio não pode tirar o cartão de baixo do dedo: a ordem só muda quando a pessoa troca de tela ou volta pro app.
+let listOrder = {};
+let soonOrder = {};
+const looseOrder = () => { listOrder = {}; soonOrder = {}; };
+function keepOrder(order, key, list) {
+  if (order.key !== key) Object.assign(order, { key, ids: [] });
+  const known = new Set(order.ids);
+  order.ids = [...list.map((i) => i.id).filter((id) => !known.has(id)), ...order.ids];
+  const place = new Map(order.ids.map((id, k) => [id, k]));
+  return list.sort((a, b) => place.get(a.id) - place.get(b.id));
+}
+
+const canWatchNow = (i) => !isReading(i) && ((i.status === 'watching' && pending(i) > 0) || hasNew(i));
+const nextUp = (i) => (currentSeason(i)?.count === i.ep && nextSeason(i) ? { s: nextSeason(i).n, e: 1 } : { s: i.season, e: i.ep + 1 });
+
 function soonView() {
   const now = Date.now();
+  const ready = keepOrder(soonOrder, 'vem', items.filter(canWatchNow).sort((a, b) => b.updated - a.updated));
+  const readyGroup = ready.length ? group('Já dá pra vê', ready.slice(0, 10).map((i) => {
+    const n = nextUp(i);
+    return line(i, [epText(i, n.s, n.e), pending(i) > 1 ? `faltam ${pending(i)}` : 'falta só esse', shortWhere(i)].filter(Boolean).join(', '), mainAction(i));
+  })) : null;
+  const more = ready.length > 10 ? el('p', { className: 'hint', textContent: `E mais ${ready.length - 10} em “Tô veno”. Lá, em Filtros, dá pra ordenar por “Dá pra vê agora”.` }) : null;
   const check = el('button', { type: 'button', textContent: refreshing ? 'Conferino…' : 'Conferir agora', disabled: refreshing, onclick: () => refreshAll(true), 'data-act': 'refresh' });
   const list = items
     .filter((i) => i.next && i.next.t > now && ['watching', 'want', 'done'].includes(i.status))
@@ -1043,7 +1121,8 @@ function soonView() {
     canNotify ? el('button', { type: 'button', textContent: notifyOn() ? 'Desligar avisos' : 'Me avisa', onclick: toggleNotices, 'data-act': 'avisos' }) : null,
     list.length ? el('button', { type: 'button', textContent: 'Pôr no calendário', onclick: downloadCalendar, 'data-act': 'agenda' }) : null);
   extras.style.marginTop = '14px';
-  if (!list.length) return [head('Vem aí', check), extras, emptyBox('Tem nada marcado por enquanto.', 'Quando uma série ou anime das suas listas tiver episódio com data, ele aparece aqui.')];
+  const start = [head('Vem aí', check), extras, readyGroup, more].filter(Boolean);
+  if (!list.length) return [...start, emptyBox(ready.length ? 'Sem data nova por enquanto.' : 'Tem nada marcado por enquanto.', 'Quando uma série ou anime das suas listas tiver episódio com data, ele aparece aqui.')];
   const groups = { Hoje: [], 'Amanhã': [], 'Nos próximos 7 dias': [], 'Mais pra frente': [] };
   for (const i of list) {
     const d = daysUntil(i.next.t);
@@ -1051,7 +1130,7 @@ function soonView() {
     groups[key].push(line(i, [epText(i, i.next.s, i.next.e), shortWhere(i)].filter(Boolean).join(', '),
       el('p', { className: 'when' }, shortDay(i.next.t), el('small', { textContent: i.next.exact ? clock(i.next.t) : whenText(i.next) }))));
   }
-  return [head('Vem aí', check), extras, ...Object.entries(groups).filter(([, g]) => g.length).map(([title, g]) => group(title, g))];
+  return [...start, ...Object.entries(groups).filter(([, g]) => g.length).map(([title, g]) => group(title, g))];
 }
 
 function diaryView() {
@@ -1067,8 +1146,33 @@ function diaryView() {
   return [head('Diário'),
     ...[...days].map(([t, list]) => group(title(t), list.map(({ i, h }) =>
       line(i, [h.e !== null ? epText(i, h.s, h.e) : '', h.done ? 'Cabô!' : ''].filter(Boolean).join(', '),
-        el('p', { className: 'when' }, clock(h.t)))))),
+        el('button', { type: 'button', className: 'when', textContent: clock(h.t), title: 'Mudar a data', 'aria-label': `${clock(h.t)}. Mudar a data de ${i.title}`,
+          onclick: () => openDay(i.id, h.t), 'data-act': `day:${i.id}:${h.t}` }))))),
     all.length > 200 ? el('p', { className: 'hint', textContent: 'Mostrando os 200 registros mais novos.' }) : null].filter(Boolean);
+}
+
+// Esqueceu de marcar no dia: acerta a data, e a retrospectiva e as metas vão junto.
+let dayOf = null;
+const dayInput = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+function openDay(id, t) {
+  dayOf = { id, t };
+  $('dayName').textContent = find(id)?.title || '';
+  $('dayDate').max = dayInput(Date.now());
+  $('dayDate').value = dayInput(t);
+  $('dayDialog').showModal();
+}
+function moveDay(value) {
+  const i = find(dayOf?.id);
+  const h = i?.history.find((x) => x.t === dayOf.t);
+  const [y, m, d] = value.split('-').map(Number);
+  $('dayDialog').close();
+  if (!h || !d) return;
+  const before = snapshot();
+  const t = new Date(h.t);
+  t.setFullYear(y, m - 1, d);
+  h.t = Math.min(t.getTime(), Date.now());
+  i.updated = Date.now();
+  commit(`Data acertada: ${fullDate(h.t)}`, before);
 }
 
 function statsView() {
@@ -1087,7 +1191,7 @@ function statsView() {
   const films = seen.filter(({ i }) => i.single).reduce((sum, x) => sum + x.n, 0);
   const rated = items.filter((i) => i.rating);
   const month = new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime();
-  const thisMonth = items.filter((i) => !isReading(i)).reduce((sum, i) => sum + i.history.filter((h) => h.t >= month && h.e !== null).reduce((n, h) => n + (h.n ?? 1), 0), 0);
+  const thisMonth = items.filter((i) => !isReading(i) && !i.single).reduce((sum, i) => sum + entrySizes(i).filter((h) => h.t >= month).reduce((n, h) => n + h.n, 0), 0);
   const tile = (value, label) => el('div', { className: 'tile' }, el('strong', { textContent: value }), el('span', { textContent: label }));
 
   const count = new Map();
@@ -1120,7 +1224,7 @@ const topDialog = () => [...document.querySelectorAll('dialog[open]')].at(-1);
 function render() {
   const focused = document.activeElement?.dataset?.act;
   $('views').replaceChildren(...Object.entries(VIEWS).map(([key, label]) =>
-    el('button', { type: 'button', textContent: label, 'aria-pressed': String(key === view), 'data-act': `view:${key}`, onclick: () => { view = key; render(); } })));
+    el('button', { type: 'button', textContent: label, 'aria-pressed': String(key === view), 'data-act': `view:${key}`, onclick: () => { view = key; looseOrder(); render(); } })));
   $('listView').hidden = view !== 'lists';
   $('otherView').hidden = view === 'lists';
   if (view === 'lists') renderLists();
@@ -1237,6 +1341,10 @@ function setArea(key) {
   remember('uaitch.area', key);
 }
 
+// Lista comprida aparece aos poucos, pra não pesar no celular.
+const PAGE = 60;
+let listShown = { key: '', max: PAGE };
+
 function renderLists() {
   const names = area === 'read' ? READ_STATUS : STATUS;
   const mine = items.filter((i) => areaOf(i) === area);
@@ -1265,7 +1373,7 @@ function renderLists() {
   const type = $('filterType').value;
   const inTab = tagged.filter((i) => i.status === tab);
   // Quem procura pelo nome nem sempre lembra em que lista pôs: olha em todas, de vê e de lê.
-  const pool = !text ? inTab : type || tag || mineOn ? tagged : items;
+  const pool = !text ? inTab : type || tag ? listed : items;
   const shown = pool.filter((i) => (!type || i.type === type) && fold(i.title).includes(text));
   // Nome exato primeiro, depois os que começam com o que foi digitado.
   const rank = (i) => { const t = fold(i.title); return !text || t === text ? 0 : t.startsWith(text) ? 1 : 2; };
@@ -1275,7 +1383,7 @@ function renderLists() {
   // O que o filtro escondeu nunca some calado.
   const out = mineOn && !text ? listed.filter((i) => i.status === tab && (!type || i.type === type) && !canWatch(i)) : [];
   const lost = out.filter((i) => !servicesOf(i).size).length;
-  $('mineNote').hidden = !mineOn;
+  $('mineNote').hidden = !mineOn || Boolean(text);
   $('mineText').textContent = !out.length ? 'Só o que passa nos seus streamings.'
     : `Ficou de fora: ${[out.length - lost ? `${out.length - lost} em outro serviço` : '', lost ? `${lost} que o app num sabe onde passa` : ''].filter(Boolean).join(' e ')}.`;
   const active = [type, tag, mineOn].filter(Boolean).length;
@@ -1287,13 +1395,24 @@ function renderLists() {
   const byTitle = (a, b) => a.title.localeCompare(b.title, 'pt-BR');
   const order = {
     recent: (a, b) => b.updated - a.updated,
+    ready: (a, b) => canWatchNow(b) - canWatchNow(a) || b.updated - a.updated,
     title: byTitle,
     rating: (a, b) => b.rating - a.rating || byTitle(a, b),
   }[$('sort').value];
   shown.sort((a, b) => rank(a) - rank(b) || order(a, b));
+  const listKey = [area, tab, type, tag, mineOn, $('sort').value].join('|');
+  if (!text && ['recent', 'ready'].includes($('sort').value)) keepOrder(listOrder, listKey, shown);
+  if (listShown.key !== listKey + text) listShown = { key: listKey + text, max: PAGE };
+  const left = shown.length - listShown.max;
 
   if (shown.length) {
-    $('list').replaceChildren(...shown.map((i) => (covers ? coverCard : card)(i, Boolean(text))));
+    $('list').replaceChildren(...shown.slice(0, listShown.max).map((i) => (covers ? coverCard : card)(i, Boolean(text))),
+      ...(left > 0 ? [el('button', { type: 'button', className: 'more', textContent: `Mostrar mais (${left})`, onclick: () => {
+        const next = shown[listShown.max].id;
+        listShown.max += PAGE;
+        render();
+        [...$('list').querySelectorAll('.open-title')].find((b) => b.dataset.act === `title:${next}`)?.focus({ preventScroll: true });
+      } })] : []));
   } else if (text) {
     $('list').replaceChildren(el('div', { className: 'empty' },
       el('h2', { textContent: 'Num achei esse trem não.' }),
@@ -1304,6 +1423,15 @@ function renderLists() {
       el('h2', { textContent: 'Num achei esse trem não.' }),
       el('p', { textContent: `Nada em “${names[tab].label}” bate com o filtro.` }),
       el('button', { type: 'button', textContent: 'Limpar filtro', onclick: clearFilters })));
+  } else if (!items.length) {
+    const ios = !$('iosHint').hidden;
+    $('list').replaceChildren(el('div', { className: 'empty' },
+      el('h2', { textContent: 'Bora começar?' }),
+      el('p', { textContent: 'Ponha o que cê tá veno ou leno. Num precisa de conta, e suas listas ficam só neste aparelho.' }),
+      el('button', { type: 'button', className: 'primary', textContent: 'Procurar título', onclick: openAdd }),
+      el('button', { type: 'button', textContent: 'Trazer de outro app', onclick: () => $('importBtn').click() }),
+      installPrompt ? el('button', { type: 'button', textContent: 'Instalar o app', onclick: () => $('installBtn').click() }) : null,
+      ios ? el('p', { className: 'hint', textContent: `${$('iosHint').textContent} Faça isso antes de pôr os títulos: o app instalado pode começar com a lista vazia.` }) : null));
   } else {
     $('list').replaceChildren(el('div', { className: 'empty' },
       el('h2', { textContent: names[tab].empty }),
@@ -1386,6 +1514,7 @@ async function openResult(result) {
 }
 
 function showTitle() {
+  seenFold = null;
   delete $('episodes').dataset.reading; // número digitado e não marcado não fica de uma vez pra outra
   if (aboutCache.get(aboutId(titleId))?.retry) aboutCache.delete(aboutId(titleId));
   if (!$('titleDialog').open) $('titleDialog').showModal();
@@ -1399,7 +1528,7 @@ function openTitle(id) {
   titleId = id;
   titleDraft = null;
   // Abre na parte onde está o próximo episódio.
-  const next = currentSeason(i)?.count === i.ep && nextSeason(i) ? { s: nextSeason(i).n, e: 1 } : { s: i.season, e: i.ep + 1 };
+  const next = nextUp(i);
   const all = parts(i);
   part = Math.max(0, all.findLastIndex((p) => p.s === next.s && p.from <= next.e));
   showTitle();
@@ -1450,6 +1579,7 @@ function renderTitle() {
     draft ? null : el('div', { className: 'actions' },
       (i.status === 'watching' && !i.single && i.type !== 'livro') || i.status === 'done' ? mainAction(i) : null,
       el('button', { type: 'button', textContent: 'Editar', onclick: () => { $('titleDialog').close(); openEdit(i.id); } })),
+    draft ? null : sequelButton(i),
     el('section', { id: 'synopsisBox' }, el('h3', { textContent: 'Sinopse' }),
       about.text ? el('p', { className: 'synopsis', lang: about.lang, textContent: about.text }) : el('p', { className: 'hint', role: 'status', textContent: about.status }),
       translateHint(about)),
@@ -1516,6 +1646,9 @@ function rateSelect(i, key, label) {
   return s;
 }
 
+// Quem tá no 40 não precisa passar por 39 pra chegar no próximo.
+let seenFold = null;
+
 function renderEpisodes(i) {
   const box = $('episodes');
   if (i.single) return box.replaceChildren();
@@ -1548,7 +1681,13 @@ function renderEpisodes(i) {
   } }, ...all.map((x, k) => el('option', { value: String(k), textContent: x.label }))) : null;
   if (picker) picker.value = String(part);
 
-  const rows = (list || []).map((x) => {
+  const last = p.s === i.season ? i.ep : 0;
+  const foldKey = `${key}/${p.from}`;
+  if (seenFold?.key !== foldKey) seenFold = { key: foldKey, e: last - p.from >= 4 && last < Math.min(p.to, count ?? Infinity) ? last : 0 };
+  seenFold.e = Math.min(seenFold.e, last);
+  const folded = (list || []).filter((x) => x.e < seenFold.e).length;
+
+  const rows = (list || []).filter((x) => x.e >= seenFold.e).map((x) => {
     const seen = p.s < i.season || (p.s === i.season && x.e <= i.ep);
     const aired = x.t !== null ? x.t <= now : count === null || x.e <= count;
     return el('li', {}, el('button', {
@@ -1570,7 +1709,26 @@ function renderEpisodes(i) {
     el('p', { className: 'hint', role: 'status', textContent: status }),
     ...(rows.length && (p.s < i.season || (p.s === i.season && i.ep > 0)) && i.type !== 'anime'
       ? [el('label', { className: 'row season-rate' }, `Nota da temporada ${p.s}`, rateSelect(i, String(p.s), `Nota da temporada ${p.s}`))] : []),
+    folded ? el('button', { type: 'button', className: 'wide seen-more', textContent: `Mostrar os ${folded} já vistos`, 'data-act': 'vistos', onclick: () => { seenFold.e = 0; render(); $('episodes').querySelector('.eps button')?.focus({ preventScroll: true }); } }) : '',
     el('ul', { className: 'eps' }, ...rows));
+}
+
+// Cada temporada de anime é um título no AniList: terminou uma, já mostra a seguinte.
+const sequelCache = new Map();
+function sequelButton(i) {
+  if (!i.id.startsWith('anilist:') || !(i.status === 'done' || atEnd(i))) return null;
+  if (!sequelCache.has(i.id)) {
+    sequelCache.set(i.id, null);
+    anilist(`query($id:Int){Media(id:$id){relations{edges{relationType(version:2) node{type ${ANIME_FIELDS}}}}}}`, { id: Number(i.id.split(':')[1]) })
+      .then((d) => {
+        const next = d.Media.relations.edges.find((x) => x.relationType === 'SEQUEL' && x.node.type === 'ANIME');
+        if (!next) return;
+        sequelCache.set(i.id, animeResult(next.node));
+        if ($('titleDialog').open && titleId === i.id) render();
+      }, () => sequelCache.delete(i.id));
+  }
+  const next = sequelCache.get(i.id);
+  return next ? el('button', { type: 'button', className: 'wide', textContent: `Tem continuação: ${next.title}`, onclick: () => openResult(next), 'data-act': 'continua' }) : null;
 }
 
 /* ---------- Adicionar ---------- */
@@ -1610,7 +1768,7 @@ async function runSearch() {
   renderResults();
   $('addTitle').textContent = isReading(type) ? 'O que cê quer lê?' : 'O que cê quer vê?';
   $('tmdbHint').hidden = Boolean(tmdbKey) || isReading(type);
-  $('printBtn').hidden = isReading(type);
+  $('printBtn').hidden = isReading(type) || Boolean(q);
   $('scanBtn').hidden = type !== 'livro' || !scanner;
   $('manualAdd').hidden = !q || Boolean(isbn);
   $('manualAdd').textContent = `Num achou? Pôr “${q}” na mão`;
@@ -1631,8 +1789,27 @@ async function runSearch() {
     const r = await (isbn ? searchIsbn(isbn) : search[type](q));
     if (run !== searchRun) return;
     found = r.filter((x) => x.title);
+    // Nada: tenta uma vez sem o artigo ou sem a última palavra, que costuma ser onde tá o erro.
+    const words = q.split(/\s+/);
+    const looser = isbn || words.length < 2 ? '' : (/^(os?|as?|uns?|umas?|the|an)$/i.test(words[0]) ? words.slice(1) : words.slice(0, -1)).join(' ');
+    if (!found.length && looser.length > 2) {
+      const again = await search[type](looser);
+      if (run !== searchRun) return;
+      found = again.filter((x) => x.title);
+      if (found.length) {
+        $('searchStatus').textContent = `Com esse nome certinho num achei. O mais perto, procurano “${looser}”:`;
+        return renderResults();
+      }
+    }
     $('searchStatus').textContent = found.length ? `Achei ${found.length} título${found.length > 1 ? 's' : ''}.` : isbn ? 'Num achei esse ISBN. Tente pelo nome do livro.' : 'Num achei nada. Tente o título original ou ponha na mão.';
     renderResults();
+    if (!found.length && !isbn) {
+      const others = Object.keys(AREAS[areaOf(type)].types).filter((t) => t !== type && Object.hasOwn(search, t));
+      $('results').replaceChildren(el('div', { className: 'row' }, ...others.map((t) => el('button', { type: 'button', textContent: `Procurar em ${AREAS[areaOf(type)].types[t]}`, onclick: () => {
+        document.querySelector(`[name=addType][value=${t}]`).checked = true;
+        runSearch();
+      } }))));
+    }
   } catch (err) {
     if (run !== searchRun) return;
     $('searchStatus').textContent = err.status === 401 ? 'O TMDB num aceitou sua chave. Confira em Ajustes, “Catálogo em português”.' : 'O catálogo num respondeu. Confira a internet e tente de novo, ou ponha na mão.';
@@ -1650,7 +1827,8 @@ function resultPoster(r, have) {
 
 function renderResults() {
   $('results').replaceChildren(...found.map((r) => {
-    const have = find(r.id) || (r.id.startsWith('tmdb-') && items.find((i) => i.type === r.type && i.year === r.year && fold(i.title) === fold(r.title)));
+    const have = find(r.id) || (r.id.startsWith('tmdb-') && items.find((i) => i.type === r.type && i.year === r.year && fold(i.title) === fold(r.title)))
+      || (r.type === 'livro' && r.author && items.find((i) => i.type === 'livro' && fold(i.title) === fold(r.title) && fold(i.author) === fold(r.author)));
     const add = (status) => el('button', {
       type: 'button', textContent: statusOf(r, status).label, 'aria-label': `Pôr ${r.title} em ${statusOf(r, status).label}`,
       disabled: busy.has(r.id), 'data-act': `add:${status}:${r.id}`,
@@ -1695,6 +1873,17 @@ async function addItem(result, status) {
   view = 'lists';
   commit(failed ? `${item.title} entrou, mas faltou parte dos dados` : `${item.title} foi pra “${statusOf(item, status).label}”`, before);
   renderResults();
+  // Direto pra “Cabô” não entra no diário. Se acabou de ver, um toque resolve.
+  if (status === 'done' && (item.single || item.type === 'livro')) {
+    $('toast').querySelector('span')?.after(el('button', { type: 'button', textContent: item.single ? 'Vi hoje' : 'Li hoje', onclick: () => {
+      const i = find(item.id);
+      if (!i) return;
+      const was = snapshot();
+      note(i, 0, null, null, true);
+      i.updated = Date.now();
+      commit(`${i.title} tá no diário de hoje`, was);
+    } }));
+  }
 }
 
 /* ---------- Editar ---------- */
@@ -1845,6 +2034,8 @@ function openEdit(id) {
   form.rating.value = String(i.rating);
   form.notes.value = i.notes;
   form.where.value = i.where;
+  $('againLabel').textContent = `Quantas vezes já tinha ${isReading(i) ? 'lido' : 'visto'} antes`;
+  form.again.value = i.rewatches || '';
   form.newTag.value = '';
   $('tagBoxes').replaceChildren(...allTags().map((t) => el('label', {}, el('input', { type: 'checkbox', name: 'tag', value: t, checked: i.tags.includes(t) }), t)));
   showRating();
@@ -1859,7 +2050,7 @@ function openEdit(id) {
 let formStart = {};
 const formNow = () => ({
   status: form.status.value, place: `${form.season.value}|${form.ep.value}|${form.total.value}`,
-  rating: form.rating.value, notes: form.notes.value.trim(), where: form.where.value.trim(),
+  again: form.again.value, rating: form.rating.value, notes: form.notes.value.trim(), where: form.where.value.trim(),
   tags: JSON.stringify([...$('tagBoxes').querySelectorAll('input:checked')].map((b) => b.value)), newTag: form.newTag.value.trim(),
 });
 const editDirty = () => JSON.stringify(formNow()) !== JSON.stringify(formStart);
@@ -1874,6 +2065,8 @@ form.addEventListener('submit', (e) => {
   const now = formNow();
   const changed = (key) => now[key] !== formStart[key];
   const seen = seenCount(i);
+  const from = [i.season, i.ep];
+  const hadNew = hasNew(i);
   if (!i.single && changed('place')) {
     i.season = int(form.season.value, 0, i.season);
     i.ep = int(form.ep.value, 0, i.ep);
@@ -1896,10 +2089,17 @@ form.addEventListener('submit', (e) => {
   if (changed('tags') || fresh) i.tags = [...new Set(chosen)];
   if (changed('status')) {
     if (now.status === 'done' && !wasDone) finish(i, true, seen);
-    else i.status = now.status;
+    else {
+      i.status = now.status;
+      if (wasDone) unfinish(i);
+    }
   }
+  if (changed('again')) i.rewatches = int(now.again, 0, 0, 999);
   // Andar pra frente por aqui também entra no diário.
-  if (changed('place') && !i.single && i.ep && i.status !== 'done' && seenCount(i) > seen) note(i, seen, i.season, i.ep);
+  if (changed('place') && !i.single && (i.status !== 'done' || hadNew)) {
+    if (i.ep && isAhead(i, ...from)) note(i, seen, i.season, i.ep);
+    else if (!isAhead(i, ...from)) rewind(i, seen);
+  }
   i.updated = Date.now();
   $('editDialog').close();
   commit(`${i.title} tá salvo`, before);
@@ -1944,10 +2144,55 @@ async function deliverFile(file) {
 
 async function backup() {
   const name = `uaitch-${new Date().toISOString().slice(0, 10)}.json`;
-  if (await deliverFile(new File([JSON.stringify({ version: 1, items, goals }, null, 2)], name, { type: 'application/json' })) === false) return;
+  const sent = await deliverFile(new File([JSON.stringify({ version: 1, items, goals }, null, 2)], name, { type: 'application/json' }));
+  if (sent === false) return;
   remember(BACKUP_KEY, Date.now());
   render();
+  if (!sent) toast('Cópia nos Downloads. Mande ela pro Drive ou pro seu e-mail: se ficar só aqui e o aparelho quebrar, vai junto.');
 }
+
+/* Cópias automáticas: uma por dia de uso e uma antes de trazer listas. Ficam no aparelho e servem pra voltar atrás de um engano. */
+const COPIES = 'copias-uaitch';
+const COPIES_KEPT = 8;
+async function copyTimes() {
+  if (!('caches' in window)) return [];
+  const box = await caches.open(COPIES);
+  return (await box.keys()).map((r) => Number(/copia-(\d+)$/.exec(r.url)?.[1])).filter(Boolean).sort((a, b) => b - a);
+}
+async function keepCopy(why = '') {
+  if (!items.length || !('caches' in window)) return;
+  const t = Date.now();
+  const body = JSON.stringify({ t, why, items });
+  try {
+    const times = await copyTimes();
+    if (!why && times.some((x) => dayStart(x) === dayStart(t))) return;
+    const box = await caches.open(COPIES);
+    await box.put(`./copia-${t}`, new Response(body));
+    await Promise.all(times.slice(COPIES_KEPT - 1).map((x) => box.delete(`./copia-${x}`)));
+  } catch { /* sem espaço: fica sem a cópia do dia */ }
+}
+async function openCopies() {
+  const list = [];
+  try {
+    const box = await caches.open(COPIES);
+    for (const t of await copyTimes()) {
+      const data = await (await box.match(`./copia-${t}`)).json();
+      list.push({ t, why: String(plain(data.why)), items: data.items.map(cleanItem).filter(Boolean) });
+    }
+  } catch { /* mostra o que deu pra ler */ }
+  $('copiesList').replaceChildren(...list.map((c) => el('div', { className: 'copy' },
+    el('p', {}, el('strong', { textContent: `${fullDate(c.t)}, ${clock(c.t)}` }), el('small', { className: 'meta', textContent: `${c.items.length} título${c.items.length > 1 ? 's' : ''}${c.why ? `, ${c.why}` : ''}` })),
+    el('button', { type: 'button', textContent: 'Voltar pra essa', 'aria-label': `Voltar pra cópia de ${fullDate(c.t)}, ${clock(c.t)}`, onclick: () => {
+      const now = snapshot();
+      $('copiesDialog').close();
+      $('settingsDialog').close();
+      restore(JSON.stringify(c.items), now);
+      toast(`Listas de volta como tavam em ${fullDate(c.t)}`, now, snapshot());
+    } }))));
+  $('copiesEmpty').hidden = list.length > 0;
+  $('copiesDialog').showModal();
+}
+$('copiesBtn').onclick = openCopies;
 $('exportBtn').onclick = backup;
 $('backupNow').onclick = backup;
 $('backupLater').onclick = () => { remember(BACKUP_KEY, Date.now() - 11 * DAY); render(); };
@@ -2059,6 +2304,8 @@ showTmdb();
 
 $('openAdd').onclick = openAdd;
 $('query').oninput = queueSearch;
+// Pra pôr vários seguidos: tocar no campo já deixa o nome antigo pronto pra ser trocado.
+$('query').onfocus = () => $('query').select();
 document.querySelectorAll('[name=addType]').forEach((r) => { r.onchange = () => { remember(`uaitch.tipo.${areaOf(r.value)}`, r.value); runSearch(); }; });
 $('scanBtn').onclick = () => $('scanFile').click();
 $('scanFile').onchange = () => { const [file] = $('scanFile').files; $('scanFile').value = ''; if (file) scanBook(file); };
@@ -2079,7 +2326,12 @@ $('manualAdd').onclick = () => {
 };
 form.status.onchange = statusPicked;
 $('ratings').onchange = showRating;
-['filterText', 'filterType', 'filterTag', 'sort'].forEach((id) => { $(id).oninput = render; });
+['filterText', 'filterType', 'filterTag'].forEach((id) => { $(id).oninput = render; });
+$('sort').oninput = () => { remember('uaitch.ordem', $('sort').value); render(); };
+if ([...$('sort').options].some((o) => o.value === recall('uaitch.ordem'))) $('sort').value = recall('uaitch.ordem');
+$('dayForm').addEventListener('submit', (e) => { e.preventDefault(); moveDay($('dayDate').value); });
+$('dayToday').onclick = () => moveDay(dayInput(Date.now()));
+$('dayBefore').onclick = () => moveDay(dayInput(dayStart(Date.now()) - 36e5));
 document.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => { const d = b.closest('dialog'); if (d !== $('editDialog') || leaveEdit()) d.close(); }; });
 $('editDialog').addEventListener('cancel', (e) => { if (!leaveEdit()) e.preventDefault(); });
 document.querySelectorAll('dialog').forEach((d) => d.addEventListener('close', () => keepToast(d)));
@@ -2101,6 +2353,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
   installPrompt = e;
   $('installBtn').hidden = false;
+  if (!items.length) render();
 });
 $('installBtn').onclick = () => {
   installPrompt?.prompt();
@@ -2114,7 +2367,24 @@ window.addEventListener('appinstalled', () => {
 $('iosHint').hidden = !/iPhone|iPad|iPod/.test(navigator.userAgent) || navigator.standalone === true;
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  let hadOne = Boolean(navigator.serviceWorker.controller);
+  let newer = false;
   navigator.serviceWorker.register('sw.js').catch(() => { /* sem isso o app só perde o uso offline */ });
+  // O app abre na hora com o que tá guardado. Chegou versão nova, troca quando a pessoa sair da tela.
+  navigator.serviceWorker.addEventListener('controllerchange', () => { newer = hadOne; hadOne = true; });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) navigator.serviceWorker.getRegistration().then((r) => r?.update()).catch(() => {});
+    else if (newer && !topDialog() && !$('filterText').value && !pageDrafts.size && !busy.size) location.reload();
+  });
+}
+
+// Atalhos de quem segura o dedo no ícone do app.
+function openShortcut() {
+  const go = new URLSearchParams(location.search).get('ir');
+  if (!go) return;
+  history.replaceState(null, '', location.pathname);
+  if (go === 'vem') { view = 'soon'; render(); }
+  if (go === 'novo') openAdd();
 }
 
 // Chamado no fim do sync.js, quando os outros arquivos já carregaram.
@@ -2126,7 +2396,10 @@ async function startApp() {
   }
   // Pede ao navegador para não apagar as listas quando faltar espaço.
   if (items.length) navigator.storage?.persist?.().catch(() => {});
+  looseOrder();
   render();
+  openShortcut();
+  keepCopy();
   await syncNow();
   await refreshAll();
   pokeNotices();

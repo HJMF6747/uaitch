@@ -36,7 +36,13 @@ function mergeState(a, b) {
   const map = new Map();
   for (const i of [...a.items, ...b.items]) {
     const other = map.get(i.id);
-    if (!other || i.updated > other.updated || (i.updated === other.updated && i.synced > other.synced)) map.set(i.id, i);
+    if (!other || i.updated > other.updated) map.set(i.id, i);
+    else if (i.updated === other.updated) {
+      // Empate: junta o que foi marcado na retrospectiva de cada aparelho, sempre do mesmo jeito.
+      const recap = { ...i.recap, ...other.recap };
+      for (const y of Object.keys(recap)) recap[y] = i.recap[y] === true || other.recap[y] === true;
+      map.set(i.id, { ...(i.synced > other.synced ? i : other), recap });
+    }
   }
   for (const [id, i] of map) {
     if (gone[id] >= i.updated) map.delete(id);

@@ -36,7 +36,7 @@ body {
 }
 h1, h2, h3, p { margin: 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
-button, select, input[type=search], input[type=number], input[type=text], input[type=password], textarea {
+button, select, input[type=search], input[type=number], input[type=text], input[type=password], input[type=date], textarea {
   min-height: 44px;
   border: 1.5px solid var(--field);
   border-radius: 10px;
@@ -106,6 +106,10 @@ progress::-moz-progress-bar { background: var(--red); }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 8px; }
 .actions button { padding: 6px 12px; }
 
+.page-field { display: flex; gap: 8px; flex: 1 1 150px; }
+.page-field input { width: 0; flex: 1; min-width: 74px; padding: 6px 10px; }
+.more { grid-column: 1 / -1; }
+.seen-more { margin-top: 10px; }
 .badge { align-self: start; background: var(--red); color: var(--on-red); font-weight: 600; font-size: .85rem; border-radius: 6px; padding: 2px 8px; }
 .view-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
 .view-head h2, .group h3 { line-height: 1.2; }
@@ -117,6 +121,11 @@ progress::-moz-progress-bar { background: var(--red); }
 .line-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .line-text strong { display: block; line-height: 1.25; }
 .when { text-align: right; font-weight: 600; flex: none; }
+button.when { padding: 6px 10px; font-variant-numeric: tabular-nums; }
+.copy { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-top: 1.5px solid var(--line); }
+.copy small { display: block; }
+.copy button { flex: none; }
+.line > .primary { flex: none; padding: 6px 12px; }
 .when small { display: block; font-weight: 400; color: var(--muted); }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 18px; }
 .tile { background: var(--card); border: 2.5px solid var(--rim); border-radius: 16px; padding: 14px; }
@@ -132,7 +141,7 @@ progress::-moz-progress-bar { background: var(--red); }
 .empty h2 { font-size: 1.5rem; margin-bottom: 6px; }
 .empty button { margin: 18px 4px 0; }
 
-main { padding-bottom: 40px; }
+main { padding-bottom: 96px; }
 .row { display: flex; flex-wrap: wrap; gap: 10px; }
 .row.end { justify-content: space-between; }
 

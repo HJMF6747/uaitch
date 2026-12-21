@@ -1,6 +1,6 @@
 'use strict';
 
-/* Traz listas de uma cópia do Uaitch ou das exportações do TV Time, Trakt, Simkl e MyAnimeList.
+/* Traz listas de uma cópia do Uaitch ou das exportações do TV Time, Trakt, Simkl, MyAnimeList e Goodreads.
    Tudo é lido no aparelho; só os nomes e códigos dos títulos vão para os catálogos. */
 
 /* ---------- Leitura dos arquivos ---------- */
@@ -96,7 +96,7 @@ function createCollector() {
     get(type, title, year, ids = {}) {
       const name = String(plain(title)).trim();
       if (!name) return null;
-      const key = `${type}|${ids.mal || ids.tmdb || ids.imdb || ids.tvdb || `${fold(name)}|${type === 'filme' ? year || '' : ''}`}`;
+      const key = `${type}|${ids.mal || ids.tmdb || ids.imdb || ids.tvdb || ids.goodreads || `${fold(name)}|${type === 'filme' ? year || '' : ''}`}`;
       if (!map.has(key)) map.set(key, { type, title: name, year: Number(year) || null, ids, status: null, season: 0, ep: 0, rating: 0, notes: '' });
       return map.get(key);
     },
@@ -175,6 +175,26 @@ function readMal(text, out) {
   }
 }
 
+const SHELVES = { read: 'done', 'currently-reading': 'watching', 'to-read': 'want', dnf: 'dropped', 'did-not-finish': 'dropped', abandoned: 'dropped' };
+function readGoodreads(rows, out) {
+  for (const row of rows) {
+    // “Harry Potter e a Pedra Filosofal (Harry Potter, #1)”: a coleção atrapalha a busca.
+    const title = (row.Title || '').replace(/\s*\([^()]*#[^()]*\)\s*$/, '');
+    const entry = out.get('livro', title, row['Original Publication Year'] || row['Year Published'], { goodreads: row['Book Id'] });
+    if (!entry) continue;
+    const shelf = row['Exclusive Shelf'];
+    const year = /^(19|20)\d\d/.exec(row['Date Read'] || '')?.[0];
+    entry.status = Object.hasOwn(SHELVES, shelf) ? SHELVES[shelf] : year ? 'done' : 'want';
+    entry.rating = Math.min(5, int(row['My Rating'], 0, 0));
+    entry.author = row.Author || '';
+    entry.pages = int(row['Number of Pages'], 1, null);
+    entry.isbn = readIsbn((row.ISBN13 || '').replace(/\D/g, '')) || readIsbn((row.ISBN || '').replace(/[^\dXx]/g, '')) || '';
+    entry.notes = row['Private Notes'] || '';
+    // A data de leitura põe o livro na retrospectiva do ano certo.
+    if (year && entry.status === 'done') entry.recap = { [year]: true };
+  }
+}
+
 function readOutside(files) {
   const out = createCollector();
   for (const { name, text } of files) {
@@ -187,6 +207,7 @@ function readOutside(files) {
     } else {
       const head = text.slice(0, text.indexOf('\n'));
       if (/series_name|movie_name/.test(head)) readTvTime(parseCSV(text), out);
+      else if (/Exclusive Shelf/.test(head)) readGoodreads(parseCSV(text), out);
     }
   }
   // Só nota, sem dizer se viu: quem deu nota já viu.
@@ -205,6 +226,12 @@ function pickExact(results, entry) {
 
 async function resolveEntry(entry) {
   const { ids, type } = entry;
+  if (type === 'livro') {
+    await pause(300);
+    const [hit] = entry.isbn ? await searchBooks(`isbn:${entry.isbn}`) : [];
+    // O ano muda de edição pra edição: aqui vale o nome.
+    return hit || pickExact(await searchBooks(`${entry.title} ${entry.author}`), { ...entry, year: null });
+  }
   if (type === 'anime') {
     await pause(2100); // o AniList aceita cerca de 30 pedidos por minuto
     return pickExact(await search.anime(entry.title), entry);
@@ -252,8 +279,8 @@ const sameTitle = (i, m) => i.id === m.id || (Boolean(m.year) && i.type === m.ty
 
 function buildItem(entry, match, extra) {
   const item = cleanItem({
-    ...(match || { id: `manual:${entry.type}-${fold(entry.title).replace(/[^a-z0-9]+/g, '-')}-${entry.year || ''}`, type: entry.type, title: entry.title, year: entry.year, ended: entry.type === 'filme' }),
-    ...extra, whereAuto: extra.where ?? match?.where, status: entry.status, rating: entry.rating, notes: entry.notes, updated: Date.now(),
+    ...(match || { id: `manual:${entry.type}-${fold(entry.title).replace(/[^a-z0-9]+/g, '-')}-${entry.year || ''}`, type: entry.type, title: entry.title, year: entry.year, author: entry.author, ended: entry.type === 'filme' || entry.type === 'livro' }),
+    ...extra, whereAuto: extra.where ?? match?.where, status: entry.status, rating: entry.rating, notes: entry.notes, recap: entry.recap, updated: Date.now(),
   });
   if (item.single) {
     if (item.status === 'watching' && entry.ep) item.status = 'done';
@@ -301,14 +328,20 @@ async function importAny(file) {
     try { data = JSON.parse(files[0].text); } catch { /* cai no aviso abaixo */ }
     if (Array.isArray(data?.items)) {
       goals = mergeGoals(goals, cleanGoals(data.goals));
+      if (!data.items.length && Object.keys(goals).length) {
+        const ok = save();
+        render();
+        return ok && toast('Metas trazidas da cópia. Título num tinha nenhum.');
+      }
       return importOwn(data.items);
     }
   }
   try { importEntries = readOutside(files); } catch { importEntries = []; }
-  if (!importEntries.length) return toast('Num reconheci esse arquivo. Serve cópia do Uaitch, TV Time, Trakt, Simkl ou MyAnimeList.');
+  if (!importEntries.length) return toast('Num reconheci esse arquivo. Serve cópia do Uaitch, TV Time, Trakt, Simkl, MyAnimeList ou Goodreads.');
   const count = (type) => importEntries.filter((e) => e.type === type).length;
-  $('importStatus').textContent = `Achei ${importEntries.length} títulos: ${count('serie')} séries, ${count('filme')} filmes e ${count('anime')} animes. O que já tá nas suas listas num muda.`;
-  $('importHint').hidden = Boolean(tmdbKey);
+  const kinds = count('livro') === importEntries.length ? `${count('livro')} livros` : `${count('serie')} séries, ${count('filme')} filmes e ${count('anime')} animes`;
+  $('importStatus').textContent = `Achei ${importEntries.length} títulos: ${kinds}. O que já tá nas suas listas num muda.`;
+  $('importHint').hidden = Boolean(tmdbKey) || count('livro') === importEntries.length;
   $('importMissing').replaceChildren();
   $('importStart').hidden = false;
   $('importCancel').textContent = 'Agora não';
@@ -318,6 +351,7 @@ async function importAny(file) {
 function importOwn(rawItems) {
   const incoming = rawItems.map(cleanItem).filter(Boolean);
   if (!incoming.length) return toast('Essa cópia tá vazia, sô.');
+  keepCopy('antes de trazer listas');
   const before = snapshot();
   const merged = new Map(items.map((i) => [i.id, i]));
   incoming.forEach((i) => {
@@ -336,6 +370,7 @@ async function runImport() {
   const stopped = () => importStop || run !== importRun;
   $('importStart').hidden = true;
   $('importCancel').textContent = 'Parar';
+  keepCopy('antes de trazer listas');
   const added = [];
   const missing = [];
   let kept = 0;
@@ -352,6 +387,7 @@ async function runImport() {
       match = animes.get(Number(entry.ids.mal)) || await resolveEntry(entry);
       if (match && [...items, ...added].some((i) => sameTitle(i, match))) { kept++; continue; }
       if (match && /^(tvmaze|tmdb-tv|tmdb-movie):/.test(match.id)) extra = await fetchProgress(match.id);
+      if (entry.pages) extra = { seasons: [{ n: 1, count: entry.pages }] };
     } catch {
       broken++;
       if (!match) { missing.push(entry.title); continue; }
