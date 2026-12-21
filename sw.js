@@ -2,8 +2,8 @@
 
 // Faz o app abrir sem internet. As listas não passam por aqui: ficam no localStorage.
 const PREFIX = 'uaitch-';
-const CACHE = `${PREFIX}v16`;
-const SHELL = ['./', 'style.css', 'app.js', 'import.js', 'sync.js', 'notify.js', 'prints.js', 'recap.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-180.png'];
+const CACHE = `${PREFIX}v17`;
+const SHELL = ['./', 'style.css', 'app.js', 'import.js', 'sync.js', 'notify.js', 'prints.js', 'recap.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-180.png', 'privacidade.html'];
 const FONTS = ['https://fonts.googleapis.com', 'https://fonts.gstatic.com'];
 
 // O endereço com a versão fura qualquer cópia velha no caminho: o que entra aqui fica até a próxima versão.
@@ -44,7 +44,8 @@ async function fontFile(request) {
 // Abre na hora com o que está guardado. Os arquivos de uma versão entram todos juntos na instalação, então nunca se misturam;
 // a versão nova baixa por trás e vale na próxima vez.
 async function appFile(request) {
-  const hit = await caches.match(request.mode === 'navigate' ? './' : request, { cacheName: CACHE, ignoreSearch: true });
+  const page = request.mode === 'navigate' && !request.url.includes('/privacidade.html');
+  const hit = await caches.match(page ? './' : request, { cacheName: CACHE, ignoreSearch: true });
   if (hit) return hit;
   // O celular apagou o guardado por falta de espaço: busca tudo de novo, por trás.
   if (request.mode === 'navigate') filling ||= fillShell().catch(() => {}).then(() => { filling = null; });

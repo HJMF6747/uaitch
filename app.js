@@ -16,13 +16,15 @@ const READ_STATUS = {
   done: { label: 'Cabô', empty: 'Cabô nada ainda.', tip: 'O que cê terminar de ler aparece aqui.' },
   dropped: STATUS.dropped,
 };
-const TYPES = { serie: 'Série', filme: 'Filme', anime: 'Anime', manga: 'Mangá', manhwa: 'Manhwa', manhua: 'Manhua', livro: 'Livro' };
+const TYPES = { serie: 'Série', dorama: 'Dorama', filme: 'Filme', anime: 'Anime', manga: 'Mangá', manhwa: 'Manhwa', manhua: 'Manhua', livro: 'Livro' };
 const AREAS = {
-  watch: { label: 'Pra vê', types: { serie: 'Séries', filme: 'Filmes', anime: 'Animes' } },
+  watch: { label: 'Pra vê', types: { serie: 'Séries', dorama: 'Doramas', filme: 'Filmes', anime: 'Animes' } },
   read: { label: 'Pra lê', types: { manga: 'Mangás', manhwa: 'Manhwas', manhua: 'Manhuas', livro: 'Livros' } },
 };
 // Vale pro título ou só pro tipo.
 const isReading = (x) => Object.hasOwn(AREAS.read.types, x?.type ?? x);
+// Anime e dorama quase sempre têm uma temporada só: falar dela é sobra.
+const oneRun = (i) => ['anime', 'dorama'].includes(i.type) && i.seasons.length === 1;
 const areaOf = (x) => (isReading(x) ? 'read' : 'watch');
 const statusOf = (x, key) => (isReading(x) ? READ_STATUS : STATUS)[key];
 // Na leitura, "ep" guarda o último capítulo ou a página em que parou.
@@ -66,6 +68,8 @@ document.head.append(el('link', { rel: 'stylesheet', crossOrigin: 'anonymous', h
 // Limites generosos para dados de verdade, mas que impedem um arquivo ruim de travar o app.
 const MAX_COUNT = 1e5;
 const MAX_SEASONS = 1000;
+// O app da App Store recebe os avisos por aqui; no navegador isso não existe.
+const iphoneApp = window.webkit?.messageHandlers?.avisos;
 const plain = (v) => (typeof v === 'string' || typeof v === 'number' ? v : '');
 const int = (v, min, fallback, max = MAX_COUNT) => {
   const n = Number(plain(v));
@@ -272,7 +276,7 @@ function progressText(i) {
   if (!i.ep && i.season === i.seasons[0].n) return 'Num começou ainda';
   const s = currentSeason(i);
   const ep = `${unitOf(i).short} ${i.ep}${s?.count ? ` de ${s.count}` : ''}`;
-  return isReading(i) || (i.type === 'anime' && i.seasons.length === 1) ? ep : `Temp. ${i.season}, ${ep.toLowerCase()}`;
+  return isReading(i) || oneRun(i) ? ep : `Temp. ${i.season}, ${ep.toLowerCase()}`;
 }
 
 function finish(i, record = true, seen = seenCount(i)) {
@@ -804,7 +808,7 @@ const tmdbPoster = (path) => (path ? `https://image.tmdb.org/t/p/w342${path}` : 
 function tmdbResult(kind, r) {
   const movie = kind === 'movie';
   return {
-    id: `tmdb-${kind}:${r.id}`, type: movie ? 'filme' : 'serie', title: (movie ? r.title : r.name) || r.original_title || r.original_name,
+    id: `tmdb-${kind}:${r.id}`, type: movie ? 'filme' : tvType(r), title: (movie ? r.title : r.name) || r.original_title || r.original_name,
     year: Number((movie ? r.release_date : r.first_air_date)?.slice(0, 4)) || null,
     poster: tmdbPoster(r.poster_path), about: r.overview || '', ended: movie, original: r.original_title || r.original_name,
   };
@@ -814,9 +818,9 @@ const placesHere = (all) => (all?.BR?.flatrate || []).map((p) => p.provider_name
 
 async function tmdbProgress(kind, ref) {
   const d = await tmdb(`${kind}/${ref}`, { append_to_response: 'watch/providers' });
-  const { title, year, poster, about } = tmdbResult(kind, d);
+  const { type, title, year, poster, about } = tmdbResult(kind, d);
   const common = {
-    title, year, poster, about, synced: Date.now(), meta: true,
+    ...(type === 'dorama' && { type }), title, year, poster, about, synced: Date.now(), meta: true,
     genres: (d.genres || []).map((g) => g.name),
     where: placesHere(d['watch/providers']?.results),
   };
@@ -859,7 +863,7 @@ async function fetchProgress(id) {
   const seasons = [...bySeason].sort((a, b) => a[0] - b[0]).map(([n, count]) => ({ n, count }));
   if (!seasons.length) seasons.push({ n: 1, count: ended ? null : 0 });
   return {
-    seasons, ended, synced: now, meta: true, next,
+    ...(showType(show) === 'dorama' && { type: 'dorama' }), seasons, ended, synced: now, meta: true, next,
     runtime: show.averageRuntime || show.runtime, genres: show.genres || [],
     where: show.webChannel?.name || show.network?.name || '', about: plainText(show.summary),
   };
@@ -1189,7 +1193,10 @@ async function refreshAll(force = false) {
   }
   const due = items.filter((i) => fromCatalog(i) && i.status !== 'dropped' && (tmdbKey || !i.id.startsWith('tmdb-'))
     && (!i.meta || (i.id.startsWith('tmdb-') && now - i.synced > 30 * 864e5) || (!i.ended && (force || now - i.synced > (isReading(i) ? 168 : 12) * 36e5 || (i.next && i.next.t < now && now - i.synced > 6e5)))));
-  if (!due.length) return force && toast('Tá tudo em dia, sô!');
+  if (!due.length) {
+    if (force) toast('Tá tudo em dia, sô!');
+    return sortDoramas();
+  }
   refreshing = true;
   render();
   let failed = 0;
@@ -1204,17 +1211,114 @@ async function refreshAll(force = false) {
   refreshing = false;
   save();
   render();
+  sortDoramas();
   if (force) toast(failed ? `Num consegui conferir ${failed} título(s). Tente de novo mais tarde.` : 'Conferido! Tá tudo atualizado.');
+}
+
+/* Doramas: séries com atores da Coreia, do Japão, da China, de Taiwan e da Tailândia. Vêm dos mesmos catálogos das séries,
+   e o idioma original é que separa. */
+const DORAMA_LANGS = /^(Korean|Japanese|Chinese|Mandarin|Cantonese|Thai|ko|ja|zh|cn|th)$/;
+const showType = (s) => (s.type === 'Scripted' && DORAMA_LANGS.test(s.language || '') ? 'dorama' : 'serie');
+// 16 animação, 99 documentário, 10763 notícia, 10764 reality, 10767 programa de entrevista.
+const NOT_DORAMA = [16, 99, 10763, 10764, 10767];
+const tvType = (r) => (DORAMA_LANGS.test(r.original_language || '') && !(r.genre_ids || (r.genres || []).map((g) => g.id)).some((g) => NOT_DORAMA.includes(g)) ? 'dorama' : 'serie');
+
+// Pra quem num sabe por onde começar, e pra achar pelo nome brasileiro, que o TVmaze não tem.
+const DORAMAS = [
+  [42756, 'Pousando no Amor', 'Crash Landing on You', 2019, '235/588087'],
+  [43687, 'Round 6', 'Squid Game', 2021, '576/1440521'],
+  [67633, 'Rainha das Lágrimas', 'Queen of Tears', 2024, '507/1269260'],
+  [74399, 'Se a Vida Te Der Tangerinas', 'When Life Gives You Tangerines', 2025, '553/1383936'],
+  [59755, 'Pretendente Surpresa', 'Business Proposal', 2022, '394/986401'],
+  [62357, 'Uma Advogada Extraordinária', 'Extraordinary Attorney Woo', 2022, '414/1035908'],
+  [51480, 'Beleza Verdadeira', 'True Beauty', 2020, '282/706693'],
+  [75084, 'Adorável Corredora', 'Lovely Runner', 2024, '510/1276542'],
+  [52656, 'Vincenzo', 'Vincenzo', 2021, '481/1202670'],
+  [48104, 'Tudo Bem Não Ser Normal', "It's Okay to Not Be Okay", 2020, '260/651608'],
+  [64352, 'Sorriso Real', 'King the Land', 2023, '461/1153424'],
+  [16150, 'Goblin', 'Guardian: The Lonely and Great God', 2016, '532/1330901'],
+  [56464, 'Hometown Cha-Cha-Cha', 'Hometown Cha-Cha-Cha', 2021, '609/1523777'],
+  [65502, 'The Glory', 'The Glory', 2022, '433/1084564'],
+  [9426, 'Descendentes do Sol', 'Descendants of the Sun', 2016, '46/115575'],
+  [71892, 'Meu Demônio Favorito', 'My Demon', 2023, '482/1205495'],
+  [59683, 'Vinte e Cinco, Vinte e Um', 'Twenty-Five Twenty-One', 2022, '390/977086'],
+  [45540, 'Itaewon Class', 'Itaewon Class', 2020, '236/591651'],
+  [36183, 'O que Há de Errado com a Secretária Kim?', "What's Wrong with Secretary Kim", 2018, '579/1449676'],
+  [46260, 'Hospital Playlist', 'Hospital Playlist', 2020, '323/807792'],
+  [47199, 'All of Us Are Dead', 'All of Us Are Dead', 2022, '394/985544'],
+  [46570, 'Sweet Home', 'Sweet Home', 2020, '285/712969'],
+  [26153, 'Kingdom', 'Kingdom', 2019, '498/1245252'],
+  [3637, 'Boys Over Flowers', 'Boys Over Flowers', 2009, '581/1454035'],
+  [50036, 'Alice in Borderland', 'Alice in Borderland', 2020, '658/1646155'],
+  [42806, 'The Untamed', 'The Untamed', 2019, '236/592104'],
+  [69342, 'Hidden Love', 'Hidden Love', 2023, '465/1164886'],
+  [44467, '2gether: The Series', '2gether: The Series', 2020, '266/666645'],
+  [37853, 'Meteor Garden', 'Meteor Garden', 2018, '163/408458'],
+].map(([id, title, original, year, image]) => ({
+  id: `tvmaze:${id}`, type: 'dorama', title, original, names: [title, original, ...(id === 65502 ? ['A Lição'] : [])], year, poster: `https://static.tvmaze.com/uploads/images/medium_portrait/${image}.jpg`,
+}));
+
+async function popularDoramas() {
+  if (!tmdbKey) return DORAMAS;
+  try {
+    const lists = await Promise.all(['ko', 'ja', 'zh', 'th'].map((l) => tmdb('discover/tv', { with_original_language: l, without_genres: NOT_DORAMA.join(','), sort_by: 'popularity.desc', 'vote_count.gte': '30' })));
+    const all = lists.flatMap((d) => d.results).sort((a, b) => b.popularity - a.popularity).slice(0, 30).map((r) => tmdbResult('tv', r)).filter((r) => r.type === 'dorama');
+    return all.length ? all : DORAMAS;
+  } catch { return DORAMAS; }
+}
+
+const tvmazeResult = (s) => ({
+  id: `tvmaze:${s.id}`, type: showType(s), title: s.name,
+  year: Number(s.premiered?.slice(0, 4)) || null, poster: s.image?.medium, about: plainText(s.summary),
+});
+
+async function searchDorama(q) {
+  const shows = (await search.serie(q)).filter((r) => r.type === 'dorama');
+  if (tmdbKey) return shows;
+  const key = squash(q);
+  const known = key.length > 2 ? DORAMAS.filter((d) => d.names.some((n) => squash(n).includes(key))) : [];
+  const list = [...known, ...shows.filter((r) => !known.some((k) => k.id === r.id))];
+  if (list.some((r) => (r.names || [r.title]).some((n) => squash(n) === key))) return list;
+  // O nome brasileiro costuma estar no texto da Wikipédia, e o Wikidata sabe o número dela no TVmaze.
+  try {
+    const d = await wiki('pt.wikipedia.org', { generator: 'search', gsrsearch: q, gsrlimit: '5', prop: 'pageprops', ppprop: 'wikibase_item' }, false);
+    const pages = Object.values(d.query?.pages || {}).sort((a, b) => a.index - b.index).map((p) => p.pageprops?.wikibase_item).filter((x) => /^Q\d+$/.test(x || ''));
+    if (!pages.length) return list;
+    const rows = await wikidataRows(`SELECT ?x ?m WHERE { VALUES ?x { ${pages.map((x) => `wd:${x}`).join(' ')} } ?x wdt:P8600 ?m }`);
+    const codes = pages.map((x) => rows.find((r) => r.x.endsWith(`/${x}`))?.m).filter((m) => /^\d+$/.test(m || '') && !list.some((r) => r.id === `tvmaze:${m}`));
+    const more = await Promise.allSettled(codes.slice(0, 3).map((m) => getJSON(`https://api.tvmaze.com/shows/${m}`)));
+    list.push(...more.filter((x) => x.value).map((x) => tvmazeResult(x.value)).filter((r) => r.type === 'dorama'));
+  } catch { /* fica com o que achou */ }
+  return list;
+}
+
+// Dorama que entrou como série antes de existir a lista: passa sozinho, uma vez só.
+const SORTED_KEY = 'uaitch.doramas';
+async function sortDoramas() {
+  let seen;
+  try { seen = new Set(JSON.parse(recall(SORTED_KEY)) || []); } catch { seen = new Set(); }
+  const todo = items.filter((i) => i.type === 'serie' && !seen.has(i.id) && (i.id.startsWith('tvmaze:') || (tmdbKey && i.id.startsWith('tmdb-tv:')))).map((i) => i.id);
+  let changed = false;
+  for (const id of todo) {
+    const [source, ref] = id.split(':');
+    try {
+      const type = source === 'tvmaze' ? showType(await getJSON(`https://api.tvmaze.com/shows/${ref}`)) : tvType(await tmdb(`tv/${ref}`));
+      const i = find(id);
+      // Sem mexer em "updated", o progresso de outro aparelho continua valendo.
+      if (i && type === 'dorama') { i.type = type; i.synced += 1; changed = true; }
+      seen.add(id);
+    } catch { /* tenta na próxima vez */ }
+    await new Promise((r) => setTimeout(r, source === 'tvmaze' ? 600 : 100));
+  }
+  if (todo.length) remember(SORTED_KEY, JSON.stringify([...seen]));
+  if (changed) { save(); render(); }
 }
 
 const search = {
   async serie(q) {
     if (tmdbKey) return (await tmdb('search/tv', { query: q })).results.map((r) => tmdbResult('tv', r));
     const r = await getJSON(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(q)}`);
-    return r.map(({ show: s }) => ({
-      id: `tvmaze:${s.id}`, type: 'serie', title: s.name,
-      year: Number(s.premiered?.slice(0, 4)) || null, poster: s.image?.medium, about: plainText(s.summary),
-    }));
+    return r.map(({ show }) => tvmazeResult(show));
   },
   async filme(q) {
     if (tmdbKey) return (await tmdb('search/movie', { query: q, region: 'BR' })).results.map((r) => tmdbResult('movie', r));
@@ -1232,6 +1336,7 @@ const search = {
         year: Number(p.description.match(/\b(18|19|20)\d\d\b/)?.[0]) || null, poster: p.thumbnail?.source, ended: true,
       }));
   },
+  dorama: searchDorama,
   anime: searchAnime,
   manga: (q) => searchManga(q, 'manga'),
   manhwa: (q) => searchManga(q, 'manhwa'),
@@ -1750,7 +1855,7 @@ const episodeCache = new Map(); // só na memória: cada abertura do app busca d
 // Temporadas; em animes longos, blocos de 50 episódios.
 function parts(i) {
   return i.seasons.flatMap((s) => {
-    const label = i.type === 'anime' && i.seasons.length === 1 ? '' : `Temporada ${s.n}`;
+    const label = oneRun(i) ? '' : `Temporada ${s.n}`;
     const named = /^(tvmaze|tmdb-tv):/.test(i.id);
     if (named || !s.count || s.count <= 100) return [{ s: s.n, from: 1, to: Infinity, label: label || 'Todos' }];
     return Array.from({ length: Math.ceil(s.count / 50) }, (_, k) => {
@@ -2010,7 +2115,7 @@ const addType = () => document.querySelector('[name=addType]:checked').value;
 function openAdd() {
   // Abre já no tipo da área em que a pessoa está.
   const last = recall(`uaitch.tipo.${area}`);
-  const type = ['serie', 'filme', 'anime', 'manga', 'manhwa', 'livro'].includes(last) && areaOf(last) === area ? last
+  const type = ['serie', 'dorama', 'filme', 'anime', 'manga', 'manhwa', 'livro'].includes(last) && areaOf(last) === area ? last
     : areaOf(addType()) === area ? addType() : area === 'read' ? 'manga' : 'serie';
   document.querySelector(`[name=addType][value=${type}]`).checked = true;
   $('query').value = '';
@@ -2048,6 +2153,13 @@ async function runSearch() {
   if (type === 'livro' && q.length === 2) {
     $('searchStatus').textContent = 'O catálogo de livros precisa de pelo menos 3 letras. Se o nome for curto, ponha o autor junto.';
     return;
+  }
+  if (type === 'dorama' && !q) {
+    $('searchStatus').textContent = 'Digite o nome, ou comece por um destes:';
+    const list = await popularDoramas();
+    if (run !== searchRun) return;
+    found = list;
+    return renderResults();
   }
   if (q.length < 2) {
     $('searchStatus').textContent = type === 'livro' ? 'Digite o nome do livro ou o ISBN, o número do código de barras.' : type === 'filme' || (tmdbKey && type === 'serie') ? `Digite o nome ${type === 'filme' ? 'do filme' : 'da série'}.` : 'Digite o nome. Se num achar em português, tente o título original.';
@@ -2110,7 +2222,7 @@ function renderResults() {
       resultPoster(r, have),
       el('div', { className: 'body' },
         el('h3', {}, resultTitle(r, have)),
-        el('p', { className: 'meta', textContent: [r.single && r.type === 'anime' ? 'Filme de anime' : TYPES[r.type], r.year].filter(Boolean).join(', ') }),
+        el('p', { className: 'meta', textContent: [r.single && r.type === 'anime' ? 'Filme de anime' : TYPES[r.type], r.year, r.type === 'dorama' && isLatin(r.original || '') && squash(r.original) !== squash(r.title) ? r.original : ''].filter(Boolean).join(', ') }),
         isReading(r) ? el('p', { className: 'meta', textContent: [r.author, r.seasons?.[0].count ? amount(r, r.seasons[0].count) : ''].filter(Boolean).join(', ') }) : null,
         readyAbout(r) ? el('p', { className: 'about', textContent: r.about }) : null,
         have
@@ -2636,7 +2748,7 @@ window.addEventListener('appinstalled', () => {
   $('installBtn').hidden = true;
   toast('Uaitch instalado. Bão demais, sô!');
 });
-$('iosHint').hidden = !/iPhone|iPad|iPod/.test(navigator.userAgent) || navigator.standalone === true;
+$('iosHint').hidden = !/iPhone|iPad|iPod/.test(navigator.userAgent) || navigator.standalone === true || Boolean(iphoneApp);
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   let hadOne = Boolean(navigator.serviceWorker.controller);

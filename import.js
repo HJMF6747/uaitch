@@ -343,7 +343,7 @@ async function resolveEntry(entry) {
     if (!value) continue;
     try {
       const s = await getJSON(`https://api.tvmaze.com/lookup/shows?${from}=${encodeURIComponent(value)}`);
-      return { id: `tvmaze:${s.id}`, type, title: s.name, year: Number(s.premiered?.slice(0, 4)) || null, poster: s.image?.medium };
+      return { ...tvmazeResult(s), about: '' };
     } catch (err) { if (err.status !== 404) throw err; }
   }
   return pickExact(await search.serie(entry.title), entry);

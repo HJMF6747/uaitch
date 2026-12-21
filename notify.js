@@ -5,18 +5,22 @@
 
 const NOTIFY_KEY = 'uaitch.avisos';
 const NOTIFY_CACHE = 'avisos-uaitch'; // o sw.js lê a mesma lista
-const canNotify = 'Notification' in window && 'serviceWorker' in navigator;
-const notifyOn = () => canNotify && Notification.permission === 'granted' && recall(NOTIFY_KEY) === '1';
+const canNotify = Boolean(iphoneApp) || ('Notification' in window && 'serviceWorker' in navigator);
+const notifyOn = () => canNotify && (iphoneApp || Notification.permission === 'granted') && recall(NOTIFY_KEY) === '1';
 const upcomingItems = () => items.filter((i) => i.next && i.next.t > Date.now() && ['watching', 'want', 'done'].includes(i.status));
 
 async function mirrorNotices() {
-  if (!('caches' in window)) return;
+  if (!iphoneApp && !('caches' in window)) return;
   const list = notifyOn() ? upcomingItems().map((i) => ({
     key: `${i.id}/${i.next.s}/${i.next.e}`, title: i.title,
     text: `${epText(i, i.next.s, i.next.e)} sai hoje${i.where ? `. Onde: ${shortWhere(i)}` : ''}`,
     // Sem hora certa, avisa de manhã, às 8.
     at: i.next.exact ? i.next.t : dayStart(i.next.t) + 8 * 36e5,
   })) : [];
+  if (iphoneApp) {
+    try { await iphoneApp.postMessage({ lista: list }); } catch { /* só não avisa */ }
+    return;
+  }
   try {
     const cache = await caches.open(NOTIFY_CACHE);
     await cache.put('./avisos.json', new Response(JSON.stringify(list)));
@@ -31,6 +35,13 @@ async function toggleNotices() {
     return toast('Avisos desligados neste aparelho.');
   }
   if (!canNotify) return toast('Este navegador num tem aviso. Use “Pôr no calendário”.');
+  if (iphoneApp) {
+    if (!await iphoneApp.postMessage({ pedir: true }).catch(() => false)) return toast('Os avisos tão bloqueados. Libere em Ajustes do iPhone, Notificações, Uaitch.');
+    remember(NOTIFY_KEY, '1');
+    mirrorNotices();
+    render();
+    return toast('Avisos ligados! Chegam no dia do episódio, mesmo com o app fechado.');
+  }
   if (await Notification.requestPermission() !== 'granted') return toast('Os avisos tão bloqueados. Libere nas permissões do navegador ou use “Pôr no calendário”.');
   remember(NOTIFY_KEY, '1');
   mirrorNotices();
@@ -102,5 +113,5 @@ async function downloadCalendar() {
 // Com o app aberto, o próprio sw.js confere se tem aviso na hora.
 async function pokeNotices() {
   await mirrorNotices();
-  if (notifyOn()) navigator.serviceWorker.controller?.postMessage('avisos');
+  if (notifyOn() && !iphoneApp) navigator.serviceWorker.controller?.postMessage('avisos');
 }

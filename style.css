@@ -153,7 +153,7 @@ dialog > * + *, form > * + * { margin-top: 14px; }
 .close { width: 44px; padding: 0; flex: none; }
 #query { width: 100%; }
 .segments { display: flex; gap: 6px; }
-.kinds { display: grid; grid-template-columns: repeat(3, 1fr); }
+.kinds { display: grid; grid-template-columns: repeat(4, 1fr); }
 .segments label { flex: 1; position: relative; cursor: pointer; }
 .segments input { position: absolute; inset: 0; opacity: 0; cursor: pointer; margin: 0; width: 100%; height: 100%; }
 .segments span { display: grid; place-items: center; min-height: 44px; border: 1.5px solid var(--field); border-radius: 10px; font-weight: 600; }
@@ -287,3 +287,13 @@ fieldset .hint { margin-top: 6px; min-height: 1.3em; }
   .actions button { padding: 6px 9px; font-size: .92rem; }
   .result .actions button { padding: 6px 8px; }
 }
+
+/* Página da política de privacidade. */
+.policy main { max-width: 68ch; padding-bottom: 40px; }
+.policy a { color: inherit; }
+.policy h1 { font-size: 1.9rem; line-height: 1.2; }
+.policy h2 { font-size: 1.25rem; margin-top: 28px; }
+.policy p.logo { margin: 0; }
+.policy main > p, .policy ul { margin-top: 10px; }
+.policy ul { padding-left: 1.2em; }
+.policy li + li { margin-top: 6px; }
