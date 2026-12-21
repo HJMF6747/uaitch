@@ -23,7 +23,10 @@
   <button class="primary" id="openAdd" type="button">Pôr na lista</button>
 </header>
 
+<nav class="views" id="views" aria-label="Telas"></nav>
+
 <main>
+<div id="listView">
   <nav class="tabs" id="tabs" aria-label="Listas"></nav>
   <div class="tools">
     <input type="search" id="filterText" placeholder="Procurar nas suas listas" aria-label="Procurar nas suas listas">
@@ -40,6 +43,8 @@
     </select>
   </div>
   <section id="list" class="list" aria-label="Títulos"></section>
+</div>
+<section id="otherView" hidden></section>
 </main>
 
 <footer>
@@ -82,12 +87,13 @@
       <label class="field">Último episódio visto <input type="number" name="ep" min="0" step="1" required></label>
       <label class="field" id="totalField">Episódios na temporada <input type="number" name="total" min="1" step="1" placeholder="Se souber"></label>
     </div>
+    <label class="field">Onde assistir <input type="text" name="where" maxlength="80" placeholder="Netflix, TV, DVD do primo…"></label>
     <fieldset>
       <legend>Nota</legend>
       <div class="segments" id="ratings"></div>
       <p class="hint" id="ratingText"></p>
     </fieldset>
-    <label class="field">Anotações <textarea name="notes" rows="3" maxlength="2000" placeholder="Onde tá passando, quem indicou…"></textarea></label>
+    <label class="field">Anotações <textarea name="notes" rows="3" maxlength="2000" placeholder="Quem indicou, o que cê achou…"></textarea></label>
     <div class="row end">
       <button type="button" class="danger" id="deleteBtn">Tirar da lista</button>
       <button type="submit" class="primary">Salvar</button>

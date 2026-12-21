@@ -34,7 +34,7 @@ body {
 }
 h1, h2, h3, p { margin: 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
-button, select, input[type=search], input[type=number], textarea {
+button, select, input[type=search], input[type=number], input[type=text], textarea {
   min-height: 44px;
   border: 1.5px solid var(--line);
   border-radius: 10px;
@@ -54,7 +54,11 @@ button:disabled { opacity: .6; cursor: default; }
 .logo { display: flex; align-items: center; gap: 10px; font-size: 2.1rem; font-weight: 800; letter-spacing: -.03em; line-height: 1; }
 .logo svg { height: 1.7rem; fill: var(--red); }
 
-.tabs { display: flex; gap: 4px; overflow-x: auto; border-bottom: 3px solid var(--rim); padding: 4px 4px 0; }
+.views { display: flex; gap: 6px; margin-bottom: 16px; }
+.views button { flex: 1; padding: 8px 6px; }
+.views button[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+
+.tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; border-bottom: 3px solid var(--rim); padding: 4px 4px 0; }
 .tabs button {
   flex: none; border: 0; background: none; border-radius: 10px 10px 0 0; padding: 10px 16px; color: var(--muted);
 }
@@ -79,6 +83,28 @@ progress::-webkit-progress-value { background: var(--red); }
 progress::-moz-progress-bar { background: var(--red); }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 8px; }
 .actions button { padding: 6px 12px; }
+
+.badge { align-self: start; background: var(--red); color: var(--on-red); font-weight: 600; font-size: .85rem; border-radius: 6px; padding: 2px 8px; }
+.view-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
+.view-head h2, .group h3 { line-height: 1.2; }
+.view-head h2 { font-size: 1.5rem; }
+.group { margin-top: 24px; }
+.group > h3 { font-size: 1.05rem; padding-bottom: 8px; border-bottom: 3px solid var(--rim); }
+.line { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1.5px solid var(--line); }
+.line .poster { width: 44px; height: 62px; border-radius: 6px; font-size: 1.2rem; }
+.line-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.line-text strong { display: block; line-height: 1.25; }
+.when { text-align: right; font-weight: 600; flex: none; }
+.when small { display: block; font-weight: 400; color: var(--muted); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 18px; }
+.tile { background: var(--card); border: 2.5px solid var(--rim); border-radius: 16px; padding: 14px; }
+.tile strong { display: block; font-size: 2rem; line-height: 1.1; letter-spacing: -.02em; }
+.tile span { color: var(--muted); font-size: .92rem; }
+.tiles + .hint { margin-top: 12px; }
+.bars { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 10px; }
+.bars li { display: grid; grid-template-columns: 8.5em 1fr 2.5em; gap: 10px; align-items: center; }
+.bars i { display: block; height: 14px; min-width: 3px; background: var(--rim); border-radius: 0 4px 4px 0; }
+.bars b { font-variant-numeric: tabular-nums; }
 
 .empty { grid-column: 1 / -1; padding: 56px 16px; text-align: center; }
 .empty h2 { font-size: 1.5rem; margin-bottom: 6px; }
@@ -122,7 +148,9 @@ fieldset .hint { margin-top: 6px; min-height: 1.3em; }
   .tools input { flex-basis: 100%; }
   .tools select { flex: 1; min-width: 0; }
   .tabs { gap: 0; padding: 4px 0 0; scrollbar-width: none; }
-  .tabs button { flex: 1 0 auto; padding: 10px 6px; font-size: .92rem; }
+  .tabs button { flex: 1 0 auto; padding: 10px 7px; font-size: .92rem; }
+  .views button { font-size: .92rem; }
+  .bars li { grid-template-columns: 7em 1fr 2em; }
   .poster { width: 100px; }
   .body { padding: 12px; }
   .actions { gap: 6px; }

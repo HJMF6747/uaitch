@@ -4,11 +4,20 @@ const KEY = 'uaitch.v1';
 const STATUS = {
   watching: { label: 'Tô veno', empty: 'Uai, cê num tá veno nada?', tip: 'Ponha um trem bão na lista e comece hoje.' },
   want: { label: 'Vô vê', empty: 'Uai, tem nada aqui não, sô!', tip: 'Guarde aqui o que cê quer assistir depois.' },
+  paused: { label: 'Dei um tempo', empty: 'Tem nada parado, uai.', tip: 'Cansou mas vai voltar? Deixe aqui que o episódio fica marcado.' },
   done: { label: 'Cabô', empty: 'Cabô nada ainda.', tip: 'O que cê terminar aparece aqui.' },
   dropped: { label: 'Larguei mão', empty: 'Cê num largou mão de nada.', tip: 'Se um trem ficar ruim, pode deixar aqui sem dó.' },
 };
 const TYPES = { serie: 'Série', filme: 'Filme', anime: 'Anime' };
 const RATINGS = ['', 'Ruim que dói', 'Meia-boca', 'Dá pro gasto', 'Bão', 'Trem bão demais da conta'];
+
+const GENRES = {
+  Action: 'Ação', Adventure: 'Aventura', Comedy: 'Comédia', Crime: 'Crime', Drama: 'Drama', Family: 'Família',
+  Fantasy: 'Fantasia', History: 'História', Horror: 'Terror', Medical: 'Medicina', Music: 'Música', Mystery: 'Mistério',
+  Psychological: 'Psicológico', Romance: 'Romance', 'Science-Fiction': 'Ficção científica', 'Sci-Fi': 'Ficção científica',
+  'Slice of Life': 'Cotidiano', Sports: 'Esporte', Supernatural: 'Sobrenatural', Thriller: 'Suspense', War: 'Guerra', Western: 'Faroeste',
+  Children: 'Infantil', Espionage: 'Espionagem', Legal: 'Tribunal', Anime: 'Anime', Mecha: 'Mecha', 'Mahou Shoujo': 'Garotas mágicas',
+};
 
 const $ = (id) => document.getElementById(id);
 
@@ -53,6 +62,17 @@ function cleanItem(raw) {
     notes: String(raw.notes || '').slice(0, 2000),
     updated: Number(raw.updated) || Date.now(),
     synced: Number(raw.synced) || 0,
+    next: Number(raw.next?.t) > 0
+      ? { t: Number(raw.next.t), s: int(raw.next.s, 0, 1), e: int(raw.next.e, 0, 0), exact: raw.next.exact === true } : null,
+    runtime: int(raw.runtime, 1, null),
+    genres: (Array.isArray(raw.genres) ? raw.genres : []).filter((g) => typeof g === 'string').slice(0, 10),
+    where: typeof raw.where === 'string' ? raw.where.slice(0, 80) : '',
+    rewatches: int(raw.rewatches, 0, 0),
+    history: (Array.isArray(raw.history) ? raw.history : [])
+      .filter((h) => Number(h?.t) > 0)
+      .map((h) => ({ t: Number(h.t), s: int(h.s, 0, null), e: int(h.e, 0, null), done: h.done === true }))
+      .slice(-3000),
+    meta: raw.meta === true,
   };
 }
 
@@ -67,6 +87,7 @@ function load() {
 
 let items = load();
 let tab = 'watching';
+let view = 'lists';
 let editingId = null;
 const busy = new Set();
 
@@ -108,11 +129,23 @@ function totals(i) {
   return total ? { seen: Math.min(total, before + i.ep), total } : null;
 }
 
+// Episódios vistos na vez atual, sem contar as vezes anteriores.
+function seenCount(i) {
+  if (i.single) return i.status === 'done' ? 1 : 0;
+  return i.ep + i.seasons.filter((s) => s.n < i.season).reduce((sum, s) => sum + (s.count || 0), 0);
+}
+
+const pending = (i) => {
+  const t = i.single ? null : totals(i);
+  return t ? t.total - t.seen : 0;
+};
+const hasNew = (i) => i.status === 'done' && !i.ended && pending(i) > 0;
+
 function progressText(i) {
   if (i.single) return '';
-  if (i.status === 'done') {
+  if (i.status === 'done' && !hasNew(i)) {
     const t = totals(i);
-    return t ? `${t.total} episódios` : '';
+    return t ? `${t.total} episódio${t.total > 1 ? 's' : ''}` : '';
   }
   if (!i.ep && i.season === i.seasons[0].n) return 'Num começou ainda';
   const s = currentSeason(i);
@@ -120,8 +153,9 @@ function progressText(i) {
   return i.type === 'anime' && i.seasons.length === 1 ? ep : `Temp. ${i.season}, ${ep.toLowerCase()}`;
 }
 
-function finish(i) {
+function finish(i, record = true) {
   i.status = 'done';
+  if (record) i.history.push({ t: Date.now(), s: null, e: null, done: true });
   const last = i.seasons.findLast((s) => s.count);
   if (last && !i.single) {
     i.season = last.n;
@@ -144,7 +178,7 @@ async function advance(id) {
     busy.delete(id);
     i = find(id);
     if (!i) return;
-    if (fresh) Object.assign(i, fresh);
+    if (fresh) applyFresh(i, fresh);
   }
 
   const before = snapshot();
@@ -162,11 +196,13 @@ async function advance(id) {
     } else {
       i.ep++;
     }
+    i.history.push({ t: Date.now(), s: i.season, e: i.ep, done: false });
   }
   i.status = 'watching';
   i.updated = Date.now();
   if (atEnd(i) && i.ended) {
-    finish(i);
+    finish(i, false);
+    if (i.history.length) i.history.at(-1).done = true;
     commit(`Cabô ${i.title}! Que trem bão, sô.`, before);
   } else {
     commit(`${i.title}: ${progressText(i)}`, before);
@@ -183,6 +219,18 @@ function setStatus(id, status) {
   commit(`${i.title} foi pra “${STATUS[status].label}”`, before);
 }
 
+function watchAgain(id) {
+  const i = find(id);
+  if (!i) return;
+  const before = snapshot();
+  i.rewatches++;
+  i.season = i.seasons[0].n;
+  i.ep = 0;
+  i.status = 'watching';
+  i.updated = Date.now();
+  commit(`Bora vê ${i.title} de novo!`, before);
+}
+
 /* ---------- Catálogos ---------- */
 
 async function getJSON(url, options) {
@@ -191,7 +239,9 @@ async function getJSON(url, options) {
   return r.json();
 }
 
-const ANIME_FIELDS = 'id title{romaji english} episodes status format startDate{year} coverImage{large} nextAiringEpisode{episode}';
+const ANIME_FIELDS = 'id title{romaji english} episodes status format startDate{year} coverImage{large} nextAiringEpisode{episode airingAt} duration genres externalLinks{site type}';
+// O AniList mistura serviços do mundo todo; estes são os que operam no Brasil.
+const BR_STREAMING = ['Crunchyroll', 'Netflix', 'Amazon Prime Video', 'Disney Plus', 'HBO Max', 'Max'];
 
 async function anilist(query, variables) {
   const r = await getJSON('https://graphql.anilist.co', {
@@ -207,7 +257,13 @@ function animeProgress(m) {
   let count = m.episodes ?? null;
   if (m.nextAiringEpisode) count = m.nextAiringEpisode.episode - 1;
   else if (m.status === 'NOT_YET_RELEASED') count = 0;
-  return { seasons: [{ n: 1, count }], ended, synced: Date.now() };
+  const n = m.nextAiringEpisode;
+  return {
+    seasons: [{ n: 1, count }], ended, synced: Date.now(), meta: true,
+    next: n ? { t: n.airingAt * 1000, s: 1, e: n.episode, exact: true } : null,
+    runtime: m.duration, genres: m.genres || [],
+    where: BR_STREAMING.filter((s) => m.externalLinks?.some((l) => l.type === 'STREAMING' && l.site === s)).join(', '),
+  };
 }
 
 // Conta só os episódios que já foram ao ar.
@@ -222,13 +278,59 @@ async function fetchProgress(id) {
   const ended = show.status === 'Ended';
   const now = Date.now();
   const bySeason = new Map();
+  let next = null;
   for (const e of show._embedded?.episodes || []) {
     const aired = e.airstamp ? Date.parse(e.airstamp) <= now : ended;
+    if (!aired && e.airstamp && e.number && (!next || Date.parse(e.airstamp) < next.t)) {
+      next = { t: Date.parse(e.airstamp), s: e.season, e: e.number, exact: Boolean(e.airtime) };
+    }
     if (aired && e.number) bySeason.set(e.season, Math.max(bySeason.get(e.season) || 0, e.number));
   }
   const seasons = [...bySeason].sort((a, b) => a[0] - b[0]).map(([n, count]) => ({ n, count }));
   if (!seasons.length) seasons.push({ n: 1, count: ended ? null : 0 });
-  return { seasons, ended, synced: now };
+  return {
+    seasons, ended, synced: now, meta: true, next,
+    runtime: show.averageRuntime || show.runtime, genres: show.genres || [],
+    where: show.webChannel?.name || show.network?.name || '',
+  };
+}
+
+// Atualiza o que veio do catálogo sem pisar no que a pessoa escreveu.
+function applyFresh(i, fresh) {
+  const where = i.where || fresh.where;
+  Object.assign(i, cleanItem({ ...i, ...fresh, where }));
+}
+
+let refreshing = false;
+async function refreshAll(force = false) {
+  if (refreshing || !navigator.onLine) return force && toast(refreshing ? 'Já tô conferino, espera um cadim.' : 'Cê tá sem internet.');
+  const now = Date.now();
+  const due = items.filter((i) => isCatalog(i) && i.status !== 'dropped'
+    && (!i.meta || (!i.ended && (force || now - i.synced > 12 * 36e5 || (i.next && i.next.t < now && now - i.synced > 6e5)))));
+  if (!due.length) return force && toast('Tá tudo em dia, sô!');
+  refreshing = true;
+  render();
+  let failed = 0;
+  const apply = (id, fresh) => { const i = find(id); if (i) applyFresh(i, fresh); };
+
+  const animes = due.filter((i) => i.id.startsWith('anilist:')).map((i) => Number(i.id.split(':')[1]));
+  for (let k = 0; k < animes.length; k += 50) {
+    const ids = animes.slice(k, k + 50);
+    try {
+      const d = await anilist(`query($ids:[Int]){Page(perPage:50){media(id_in:$ids,type:ANIME){${ANIME_FIELDS}}}}`, { ids });
+      d.Page.media.forEach((m) => apply(`anilist:${m.id}`, animeProgress(m)));
+    } catch { failed += ids.length; }
+  }
+  // O TVmaze aceita cerca de 20 pedidos a cada 10 segundos.
+  for (const { id } of due.filter((i) => i.id.startsWith('tvmaze:'))) {
+    try { apply(id, await fetchProgress(id)); } catch { failed++; }
+    await new Promise((r) => setTimeout(r, 600));
+  }
+
+  refreshing = false;
+  save();
+  render();
+  if (force) toast(failed ? `Num consegui conferir ${failed} título(s). Tente de novo mais tarde.` : 'Conferido! Tá tudo atualizado.');
 }
 
 const search = {
@@ -282,7 +384,9 @@ function poster(item) {
 function mainAction(i) {
   const act = (label, run, primary = true) =>
     el('button', { type: 'button', className: primary ? 'primary' : '', textContent: label, onclick: run, 'data-act': i.id });
-  if (i.status === 'done') return null;
+  if (hasNew(i)) return act('Voltá a vê', () => setStatus(i.id, 'watching'));
+  if (i.status === 'done') return act('Vê de novo', () => watchAgain(i.id), false);
+  if (i.status === 'paused') return act('Voltá a vê', () => setStatus(i.id, 'watching'));
   if (i.status === 'dropped') return act('Dá outra chance', () => setStatus(i.id, 'watching'), false);
   if (i.status === 'want') return act('Começá a vê', () => setStatus(i.id, 'watching'));
   if (i.single) return act('Já vi tudo', () => setStatus(i.id, 'done'));
@@ -295,21 +399,136 @@ function mainAction(i) {
 function card(i) {
   const t = !i.single && i.status !== 'done' ? totals(i) : null;
   const text = progressText(i);
+  const left = pending(i);
+  const upcoming = i.next && i.next.t > Date.now() && ['watching', 'want', 'done'].includes(i.status);
+  const extra = i.status === 'watching' && left
+    ? (left === 1 ? 'Falta 1 pra ficar em dia' : `Faltam ${left} pra ficar em dia`)
+    : upcoming ? `Próximo: ${whenText(i.next)}` : '';
   return el('article', { className: 'card' },
     poster(i),
     el('div', { className: 'body' },
       el('h3', { textContent: i.title }),
-      el('p', { className: 'meta', textContent: [TYPES[i.type], i.year].filter(Boolean).join(', ') }),
+      el('p', { className: 'meta', textContent: [TYPES[i.type], i.year, i.where].filter(Boolean).join(', ') }),
+      hasNew(i) ? el('p', { className: 'badge', textContent: left === 1 ? 'Saiu episódio novo' : `Saíram ${left} episódios` }) : null,
       text ? el('p', { className: 'progress-text', textContent: text }) : null,
       t && i.ep ? el('progress', { max: t.total, value: t.seen, 'aria-label': `${t.seen} de ${t.total} episódios` }) : null,
+      extra ? el('p', { className: 'meta', textContent: extra }) : null,
+      i.rewatches ? el('p', { className: 'meta', textContent: `Já tinha visto ${i.rewatches} ${i.rewatches > 1 ? 'vezes' : 'vez'}` }) : null,
       i.rating ? el('p', { className: 'meta', textContent: `Nota ${i.rating}: ${RATINGS[i.rating]}` }) : null,
       el('div', { className: 'actions' },
         mainAction(i),
-        el('button', { type: 'button', textContent: 'Editar', 'aria-label': `Editar ${i.title}`, onclick: () => openEdit(i.id) }))));
+        el('button', { type: 'button', textContent: 'Editar', 'aria-label': `Editar ${i.title}`, onclick: () => openEdit(i.id), 'data-act': `edit:${i.id}` }))));
+}
+
+/* ---------- Vem aí, diário e números ---------- */
+
+const VIEWS = { lists: 'Listas', soon: 'Vem aí', diary: 'Diário', stats: 'Números' };
+const dayStart = (t) => new Date(t).setHours(0, 0, 0, 0);
+const daysUntil = (t) => Math.round((dayStart(t) - dayStart(Date.now())) / 864e5);
+const fmt = (options) => { const f = new Intl.DateTimeFormat('pt-BR', options); return (t) => f.format(t); };
+const shortDay = fmt({ weekday: 'short', day: 'numeric', month: 'short' });
+const longDay = fmt({ weekday: 'long', day: 'numeric', month: 'long' });
+const clock = fmt({ hour: '2-digit', minute: '2-digit' });
+const num = (n, digits = 0) => n.toLocaleString('pt-BR', { maximumFractionDigits: digits });
+
+function whenText({ t }) {
+  const d = daysUntil(t);
+  return d <= 0 ? 'hoje' : d === 1 ? 'amanhã' : d < 30 ? `daqui ${d} dias` : shortDay(t);
+}
+
+const epText = (i, s, e) => (i.type === 'anime' ? `Ep. ${e}` : `Temp. ${s}, ep. ${e}`);
+
+const line = (i, detail, side) => el('article', { className: 'line' },
+  poster(i),
+  el('div', { className: 'line-text' }, el('strong', { textContent: i.title }), el('span', { className: 'meta', textContent: detail })),
+  side);
+
+const group = (title, children) => el('section', { className: 'group' }, el('h3', { textContent: title }), ...children);
+const emptyBox = (title, tip) => el('div', { className: 'empty' }, el('h2', { textContent: title }), el('p', { textContent: tip }));
+const head = (title, button) => el('div', { className: 'view-head' }, el('h2', { textContent: title }), button);
+
+function soonView() {
+  const now = Date.now();
+  const check = el('button', { type: 'button', textContent: refreshing ? 'Conferino…' : 'Conferir agora', disabled: refreshing, onclick: () => refreshAll(true), 'data-act': 'refresh' });
+  const list = items
+    .filter((i) => i.next && i.next.t > now && ['watching', 'want', 'done'].includes(i.status))
+    .sort((a, b) => a.next.t - b.next.t);
+  if (!list.length) return [head('Vem aí', check), emptyBox('Tem nada marcado por enquanto.', 'Quando uma série ou anime das suas listas tiver episódio com data, ele aparece aqui.')];
+  const groups = { Hoje: [], 'Amanhã': [], 'Nos próximos 7 dias': [], 'Mais pra frente': [] };
+  for (const i of list) {
+    const d = daysUntil(i.next.t);
+    const key = d <= 0 ? 'Hoje' : d === 1 ? 'Amanhã' : d <= 7 ? 'Nos próximos 7 dias' : 'Mais pra frente';
+    groups[key].push(line(i, [epText(i, i.next.s, i.next.e), i.where].filter(Boolean).join(', '),
+      el('p', { className: 'when' }, shortDay(i.next.t), el('small', { textContent: i.next.exact ? clock(i.next.t) : whenText(i.next) }))));
+  }
+  return [head('Vem aí', check), ...Object.entries(groups).filter(([, g]) => g.length).map(([title, g]) => group(title, g))];
+}
+
+function diaryView() {
+  const all = items.flatMap((i) => i.history.map((h) => ({ i, h }))).sort((a, b) => b.h.t - a.h.t);
+  if (!all.length) return [head('Diário'), emptyBox('Seu diário tá em branco.', 'Cada episódio que cê marcar daqui pra frente fica anotado aqui com a data.')];
+  const days = new Map();
+  for (const x of all.slice(0, 200)) {
+    const key = dayStart(x.h.t);
+    if (!days.has(key)) days.set(key, []);
+    days.get(key).push(x);
+  }
+  const title = (t) => { const d = daysUntil(t); return d === 0 ? 'Hoje' : d === -1 ? 'Ontem' : longDay(t); };
+  return [head('Diário'),
+    ...[...days].map(([t, list]) => group(title(t), list.map(({ i, h }) =>
+      line(i, [h.e !== null ? epText(i, h.s, h.e) : '', h.done ? 'Cabô!' : ''].filter(Boolean).join(', '),
+        el('p', { className: 'when' }, clock(h.t)))))),
+    all.length > 200 ? el('p', { className: 'hint', textContent: 'Mostrando os 200 registros mais novos.' }) : null].filter(Boolean);
+}
+
+function statsView() {
+  const seen = items.map((i) => {
+    const full = i.single ? 1 : totals(i)?.total ?? 0;
+    return { i, n: seenCount(i) + i.rewatches * full };
+  }).filter((x) => x.n > 0);
+  if (!seen.length) return [head('Seus números'), emptyBox('Ainda num tem conta pra fazer.', 'Marque uns episódios e volte aqui.')];
+  const minutes = seen.reduce((sum, { i, n }) => sum + n * (i.runtime || 0), 0);
+  const noTime = seen.filter(({ i }) => !i.runtime).length;
+  const episodes = seen.filter(({ i }) => !i.single).reduce((sum, x) => sum + x.n, 0);
+  const films = seen.filter(({ i }) => i.single).reduce((sum, x) => sum + x.n, 0);
+  const rated = items.filter((i) => i.rating);
+  const month = new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime();
+  const thisMonth = items.reduce((sum, i) => sum + i.history.filter((h) => h.t >= month && h.e !== null).length, 0);
+  const tile = (value, label) => el('div', { className: 'tile' }, el('strong', { textContent: value }), el('span', { textContent: label }));
+
+  const count = new Map();
+  for (const { i } of seen) for (const g of new Set(i.genres.map((x) => GENRES[x] || x))) count.set(g, (count.get(g) || 0) + 1);
+  const top = [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'pt-BR')).slice(0, 6);
+  const hours = minutes / 60;
+
+  return [head('Seus números'),
+    el('div', { className: 'tiles' },
+      tile(hours >= 48 ? `${num(hours / 24, 1)} dias` : `${num(hours, 1)} h`, 'de tela, no total'),
+      tile(num(episodes), 'episódios vistos'),
+      tile(num(films), 'filmes vistos'),
+      tile(num(items.filter((i) => i.status === 'done').length), 'títulos em “Cabô”'),
+      tile(num(thisMonth), 'episódios marcados neste mês'),
+      rated.length ? tile(num(rated.reduce((s, i) => s + i.rating, 0) / rated.length, 1), 'nota média, de 1 a 5') : null),
+    noTime ? el('p', { className: 'hint', textContent: `O tempo de tela não inclui ${noTime} título${noTime > 1 ? 's' : ''} sem duração no catálogo, como os filmes.` }) : null,
+    top.length ? group('Gêneros que cê mais vê, por título', [el('ul', { className: 'bars' }, ...top.map(([g, n]) => {
+      const bar = el('i');
+      bar.style.width = `${(n / top[0][1]) * 100}%`;
+      return el('li', { title: `${g}: ${n}` }, el('span', { textContent: g }), bar, el('b', { textContent: n }));
+    }))]) : null].filter(Boolean);
 }
 
 function render() {
   const focused = document.activeElement?.dataset?.act;
+  $('views').replaceChildren(...Object.entries(VIEWS).map(([key, label]) =>
+    el('button', { type: 'button', textContent: label, 'aria-pressed': String(key === view), 'data-act': `view:${key}`, onclick: () => { view = key; render(); } })));
+  $('listView').hidden = view !== 'lists';
+  $('otherView').hidden = view === 'lists';
+  if (view === 'lists') renderLists();
+  else $('otherView').replaceChildren(...{ soon: soonView, diary: diaryView, stats: statsView }[view]());
+  if (focused) [...document.querySelectorAll('[data-act]')].find((b) => b.dataset.act === focused)?.focus();
+}
+
+function renderLists() {
 
   $('tabs').replaceChildren(...Object.entries(STATUS).map(([key, s]) =>
     el('button', { type: 'button', 'aria-pressed': String(key === tab), onclick: () => { tab = key; render(); $('tabs').querySelector('[aria-pressed=true]').focus(); } },
@@ -340,8 +559,6 @@ function render() {
       el('p', { textContent: STATUS[tab].tip }),
       tab === 'watching' || tab === 'want' ? el('button', { type: 'button', className: 'primary', textContent: 'Procurar título', onclick: openAdd }) : null));
   }
-
-  if (focused) [...document.querySelectorAll('[data-act]')].find((b) => b.dataset.act === focused)?.focus();
 }
 
 let toastTimer;
@@ -437,9 +654,11 @@ async function addItem(result, status) {
   busy.delete(result.id);
   const before = snapshot();
   const item = cleanItem({ ...result, ...extra, status, updated: Date.now() });
-  if (status === 'done') finish(item);
+  // Pode ter sido visto há anos: não entra no diário de hoje.
+  if (status === 'done') finish(item, false);
   items.push(item);
   tab = status;
+  view = 'lists';
   commit(failed ? `${item.title} entrou, mas sem o total de episódios` : `${item.title} foi pra “${STATUS[status].label}”`, before);
   renderResults();
 }
@@ -478,6 +697,7 @@ function openEdit(id) {
   form.total.value = currentSeason(i)?.count ?? '';
   form.rating.value = String(i.rating);
   form.notes.value = i.notes;
+  form.where.value = i.where;
   showRating();
   limitEpisode();
   $('editDialog').showModal();
@@ -503,6 +723,7 @@ form.addEventListener('submit', (e) => {
   }
   i.rating = Number(form.rating.value);
   i.notes = form.notes.value.trim();
+  i.where = form.where.value.trim();
   if (form.status.value === 'done' && !wasDone) finish(i);
   else i.status = form.status.value;
   i.updated = Date.now();
@@ -603,3 +824,6 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
 if (items.length) navigator.storage?.persist?.().catch(() => {});
 
 render();
+refreshAll();
+// Instalado, o app fica aberto por dias: confere de novo quando a pessoa volta.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); refreshAll(); } });
