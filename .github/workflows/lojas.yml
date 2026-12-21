@@ -36,7 +36,7 @@ jobs:
         if: always()
         with: { name: fotos-android, path: fotos }
   ios:
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4

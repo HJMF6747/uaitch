@@ -154,6 +154,7 @@ dialog > * + *, form > * + * { margin-top: 14px; }
 #query { width: 100%; }
 .segments { display: flex; gap: 6px; }
 .kinds { display: grid; grid-template-columns: repeat(4, 1fr); }
+.kinds span { font-size: .92rem; }
 .segments label { flex: 1; position: relative; cursor: pointer; }
 .segments input { position: absolute; inset: 0; opacity: 0; cursor: pointer; margin: 0; width: 100%; height: 100%; }
 .segments span { display: grid; place-items: center; min-height: 44px; border: 1.5px solid var(--field); border-radius: 10px; font-weight: 600; }
