@@ -222,6 +222,43 @@ function setStatus(id, status) {
   commit(`${i.title} foi pra “${STATUS[status].label}”`, before);
 }
 
+// Toque em um episódio: marca até ele. No último visto, desmarca só esse.
+function markUntil(id, season, ep) {
+  const i = find(id);
+  if (!i) return;
+  const before = snapshot();
+  const s = i.seasons.find((x) => x.n === season);
+  if (!s) return;
+  // O episódio já foi ao ar, mas o total guardado ainda era o antigo.
+  if (s.count !== null && ep > s.count) s.count = ep;
+
+  const started = i.ep > 0 || i.season !== i.seasons[0].n;
+  if (started && season === i.season && ep === i.ep) {
+    const last = i.history.at(-1);
+    if (last?.s === season && last.e === ep) i.history.pop();
+    const prev = i.seasons.findLast((x) => x.n < season && x.count);
+    if (ep > 1 || !prev) i.ep = ep - 1;
+    else { i.season = prev.n; i.ep = prev.count; }
+    i.status = 'watching';
+  } else {
+    const forward = season > i.season || (season === i.season && ep > i.ep);
+    i.season = season;
+    i.ep = ep;
+    if (forward) {
+      i.history.push({ t: Date.now(), s: season, e: ep, done: false });
+      if (i.status !== 'done') i.status = 'watching';
+    } else i.status = 'watching';
+  }
+  i.updated = Date.now();
+  if (atEnd(i) && i.ended) {
+    finish(i, false);
+    if (i.history.length) i.history.at(-1).done = true;
+    commit(`Cabô ${i.title}! Que trem bão, sô.`, before);
+  } else {
+    commit(`${i.title}: ${progressText(i)}`, before);
+  }
+}
+
 function watchAgain(id) {
   const i = find(id);
   if (!i) return;
@@ -351,6 +388,23 @@ async function fetchProgress(id) {
   };
 }
 
+// Nome e data de cada episódio. null quando o catálogo só tem o número.
+async function fetchEpisodes(id, season) {
+  const [source, ref] = id.split(':');
+  if (source === 'tmdb-tv' && tmdbKey) {
+    const d = await tmdb(`tv/${ref}/season/${season}`);
+    return (d.episodes || []).map((e) => ({
+      e: e.episode_number, name: e.name || '', t: e.air_date ? new Date(`${e.air_date}T00:00:00`).getTime() : null,
+    }));
+  }
+  if (source === 'tvmaze') {
+    const all = await getJSON(`https://api.tvmaze.com/shows/${ref}/episodes`);
+    return all.filter((e) => e.season === season && e.number)
+      .map((e) => ({ e: e.number, name: e.name || '', t: e.airstamp ? Date.parse(e.airstamp) : null }));
+  }
+  return null;
+}
+
 // Atualiza o que veio do catálogo sem pisar no que a pessoa escreveu.
 function applyFresh(i, fresh) {
   const untouched = !i.where || i.where === i.whereAuto;
@@ -440,6 +494,16 @@ function poster(item) {
   return box;
 }
 
+const titleButton = (i) => el('button', { type: 'button', className: 'open-title', textContent: i.title, onclick: () => openTitle(i.id), 'data-act': `title:${i.id}` });
+
+// O nome já é um botão; a capa só repete o atalho para quem usa mouse ou toque.
+function posterLink(i) {
+  const box = poster(i);
+  box.classList.add('opens');
+  box.onclick = () => openTitle(i.id);
+  return box;
+}
+
 function mainAction(i) {
   const act = (label, run, primary = true) =>
     el('button', { type: 'button', className: primary ? 'primary' : '', textContent: label, onclick: run, 'data-act': i.id });
@@ -464,9 +528,9 @@ function card(i) {
     ? (left === 1 ? 'Falta 1 pra ficar em dia' : `Faltam ${left} pra ficar em dia`)
     : upcoming ? `Próximo: ${whenText(i.next)}` : '';
   return el('article', { className: 'card' },
-    poster(i),
+    posterLink(i),
     el('div', { className: 'body' },
-      el('h3', { textContent: i.title }),
+      el('h3', {}, titleButton(i)),
       el('p', { className: 'meta', textContent: [TYPES[i.type], i.year, i.where].filter(Boolean).join(', ') }),
       hasNew(i) ? el('p', { className: 'badge', textContent: left === 1 ? 'Saiu episódio novo' : `Saíram ${left} episódios` }) : null,
       text ? el('p', { className: 'progress-text', textContent: text }) : null,
@@ -487,6 +551,7 @@ const daysUntil = (t) => Math.round((dayStart(t) - dayStart(Date.now())) / 864e5
 const fmt = (options) => { const f = new Intl.DateTimeFormat('pt-BR', options); return (t) => f.format(t); };
 const shortDay = fmt({ weekday: 'short', day: 'numeric', month: 'short' });
 const longDay = fmt({ weekday: 'long', day: 'numeric', month: 'long' });
+const fullDate = fmt({ day: '2-digit', month: '2-digit', year: 'numeric' });
 const clock = fmt({ hour: '2-digit', minute: '2-digit' });
 const num = (n, digits = 0) => n.toLocaleString('pt-BR', { maximumFractionDigits: digits });
 
@@ -498,8 +563,8 @@ function whenText({ t }) {
 const epText = (i, s, e) => (i.type === 'anime' ? `Ep. ${e}` : `Temp. ${s}, ep. ${e}`);
 
 const line = (i, detail, side) => el('article', { className: 'line' },
-  poster(i),
-  el('div', { className: 'line-text' }, el('strong', { textContent: i.title }), el('span', { className: 'meta', textContent: detail })),
+  posterLink(i),
+  el('div', { className: 'line-text' }, el('strong', {}, titleButton(i)), el('span', { className: 'meta', textContent: detail })),
   side);
 
 const group = (title, children) => el('section', { className: 'group' }, el('h3', { textContent: title }), ...children);
@@ -584,7 +649,9 @@ function render() {
   $('otherView').hidden = view === 'lists';
   if (view === 'lists') renderLists();
   else $('otherView').replaceChildren(...{ soon: soonView, diary: diaryView, stats: statsView }[view]());
-  if (focused) [...document.querySelectorAll('[data-act]')].find((b) => b.dataset.act === focused)?.focus();
+  if ($('titleDialog').open) renderTitle();
+  const root = document.querySelector('dialog[open]') || document;
+  if (focused) [...root.querySelectorAll('[data-act]')].find((b) => b.dataset.act === focused)?.focus({ preventScroll: true });
 }
 
 function renderLists() {
@@ -635,6 +702,123 @@ function toast(message, before) {
   (document.querySelector('dialog[open]') || document.body).append(box);
   box.showPopover();
   toastTimer = setTimeout(() => box.matches(':popover-open') && box.hidePopover(), before ? 7000 : 4500);
+}
+
+/* ---------- Página do título ---------- */
+
+let titleId = null;
+let part = 0;
+const episodeCache = new Map(); // só na memória: cada abertura do app busca de novo
+
+// Temporadas; em animes longos, blocos de 50 episódios.
+function parts(i) {
+  return i.seasons.flatMap((s) => {
+    const label = i.type === 'anime' && i.seasons.length === 1 ? '' : `Temporada ${s.n}`;
+    const named = /^(tvmaze|tmdb-tv):/.test(i.id);
+    if (named || !s.count || s.count <= 100) return [{ s: s.n, from: 1, to: Infinity, label: label || 'Todos' }];
+    return Array.from({ length: Math.ceil(s.count / 50) }, (_, k) => {
+      const from = k * 50 + 1;
+      const to = Math.min(s.count, from + 49);
+      return { s: s.n, from, to, label: `${label ? `${label}, ` : ''}${from} a ${to}` };
+    });
+  });
+}
+
+function openTitle(id) {
+  const i = find(id);
+  if (!i) return;
+  titleId = id;
+  // Abre na parte onde está o próximo episódio.
+  const next = currentSeason(i)?.count === i.ep && nextSeason(i) ? { s: nextSeason(i).n, e: 1 } : { s: i.season, e: i.ep + 1 };
+  const all = parts(i);
+  part = Math.max(0, all.findLastIndex((p) => p.s === next.s && p.from <= next.e));
+  $('titleDialog').showModal();
+  $('titleDialog').scrollTop = 0;
+  renderTitle();
+}
+
+function duration(min) {
+  if (min < 60) return `${min} min`;
+  return `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}`;
+}
+
+function renderTitle() {
+  const i = find(titleId);
+  if (!i) return $('titleDialog').close();
+  const text = progressText(i);
+  const t = i.single ? null : totals(i);
+  $('titleName').textContent = i.title;
+  $('titleBody').replaceChildren(...[
+    el('div', { className: 'sheet' }, poster(i), el('div', { className: 'body' },
+      el('p', { className: 'progress-text', textContent: `Em “${STATUS[i.status].label}”` }),
+      el('p', { className: 'meta', textContent: [TYPES[i.type], i.year].filter(Boolean).join(', ') }),
+      i.runtime ? el('p', { className: 'meta', textContent: i.single ? duration(i.runtime) : `Uns ${duration(i.runtime)} por episódio` }) : null,
+      i.genres.length ? el('p', { className: 'meta', textContent: i.genres.map((g) => GENRES[g] || g).join(', ') }) : null,
+      i.where ? el('p', { className: 'meta', textContent: `Onde assistir: ${i.where}` }) : null,
+      i.rating ? el('p', { className: 'meta', textContent: `Nota ${i.rating}: ${RATINGS[i.rating]}` }) : null)),
+    text ? el('p', { className: 'progress-text', textContent: text }) : null,
+    t && i.status !== 'done' ? el('progress', { max: t.total, value: t.seen, 'aria-label': `${t.seen} de ${t.total} episódios` }) : null,
+    i.next && i.next.t > Date.now() ? el('p', { className: 'meta', textContent: `Próximo: ${epText(i, i.next.s, i.next.e)}, ${whenText(i.next)}` }) : null,
+    el('div', { className: 'actions' }, mainAction(i),
+      el('button', { type: 'button', textContent: 'Editar', onclick: () => { $('titleDialog').close(); openEdit(i.id); } })),
+    i.about ? el('p', { textContent: i.about }) : null,
+    i.notes ? el('p', { className: 'meta', textContent: `Sua anotação: ${i.notes}` }) : null,
+  ].filter(Boolean));
+  renderEpisodes(i);
+}
+
+function renderEpisodes(i) {
+  const box = $('episodes');
+  if (i.single) return box.replaceChildren();
+  const all = parts(i);
+  part = Math.min(part, all.length - 1);
+  const p = all[part];
+  const key = `${i.id}/${p.s}`;
+  const cached = episodeCache.get(key);
+  if (cached === undefined) {
+    episodeCache.set(key, 'loading');
+    fetchEpisodes(i.id, p.s)
+      .then((list) => episodeCache.set(key, list?.length ? list : 'numbers'), () => episodeCache.set(key, 'failed'))
+      .then(() => { if ($('titleDialog').open && titleId === i.id) render(); });
+  }
+  const loading = episodeCache.get(key) === 'loading';
+  const count = i.seasons.find((s) => s.n === p.s)?.count ?? null;
+  const now = Date.now();
+
+  let list = Array.isArray(cached) ? cached : null;
+  if (!list && !loading) {
+    const last = Math.min(p.to, count ?? (p.s === i.season ? i.ep + 1 : 1));
+    list = Array.from({ length: Math.max(0, last - p.from + 1) }, (_, k) => ({ e: p.from + k, name: '', t: null }));
+  }
+
+  const picker = all.length > 1 ? el('select', { 'aria-label': 'Temporada ou parte', 'data-act': 'part', onchange: (e) => {
+    part = Number(e.target.value);
+    // Se falhou antes, trocar de temporada é uma chance de tentar de novo.
+    for (const [k, v] of episodeCache) if (v === 'failed') episodeCache.delete(k);
+    render();
+  } }, ...all.map((x, k) => el('option', { value: String(k), textContent: x.label }))) : null;
+  if (picker) picker.value = String(part);
+
+  const rows = (list || []).map((x) => {
+    const seen = p.s < i.season || (p.s === i.season && x.e <= i.ep);
+    const aired = x.t !== null ? x.t <= now : count === null || x.e <= count;
+    return el('li', {}, el('button', {
+      type: 'button', 'aria-pressed': String(seen), disabled: !aired && !seen,
+      'data-act': `ep:${p.s}:${x.e}`, onclick: () => markUntil(i.id, p.s, x.e),
+    },
+    el('span', { className: 'box', 'aria-hidden': 'true', textContent: seen ? '✓' : '' }),
+    el('span', { className: 'ep-name' }, el('b', { textContent: `Ep. ${x.e}` }), x.name && !/^epis[oó]d(io|e) \d+$/i.test(x.name) ? ` ${x.name}` : ''),
+    x.t !== null ? el('small', { textContent: fullDate(x.t) }) : ''));
+  });
+
+  const status = loading ? 'Buscano os episódios…'
+    : cached === 'failed' ? 'Num consegui buscar os nomes agora. Dá pra marcar pelo número.'
+    : !rows.length ? 'Nenhum episódio saiu ainda.'
+    : 'Toque em um episódio pra marcar até ele. Toque no último visto pra desmarcar.';
+  box.replaceChildren(
+    el('div', { className: 'ep-head' }, el('h3', { textContent: 'Episódios' }), picker),
+    el('p', { className: 'hint', role: 'status', textContent: status }),
+    el('ul', { className: 'eps' }, ...rows));
 }
 
 /* ---------- Adicionar ---------- */
