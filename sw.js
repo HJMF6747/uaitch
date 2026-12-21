@@ -2,8 +2,8 @@
 
 // Faz o app abrir sem internet. As listas não passam por aqui: ficam no localStorage.
 const PREFIX = 'uaitch-';
-const CACHE = `${PREFIX}v1`;
-const SHELL = ['./', 'style.css', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-180.png'];
+const CACHE = `${PREFIX}v2`;
+const SHELL = ['./', 'style.css', 'app.js', 'import.js', 'sync.js', 'notify.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-180.png'];
 const FONTS = ['https://fonts.googleapis.com', 'https://fonts.gstatic.com'];
 
 self.addEventListener('install', (e) => {
@@ -35,6 +35,33 @@ async function appFile(event) {
   const slow = new Promise((resolve) => setTimeout(resolve, 3000, cached));
   return Promise.race([network.catch(() => cached), slow]);
 }
+
+/* ---------- Avisos de episódio ---------- */
+
+// A lista é escrita pelo notify.js; o que já avisou fica anotado para não repetir.
+async function checkNotices() {
+  const cache = await caches.open('avisos-uaitch');
+  const read = async (key) => (await cache.match(key))?.json().catch(() => []) || [];
+  const list = await read('./avisos.json');
+  const told = await read('./avisados.json');
+  const due = list.filter((x) => x.at <= Date.now() && !told.includes(x.key));
+  if (!due.length) return;
+  await cache.put('./avisados.json', new Response(JSON.stringify([...told, ...due.map((x) => x.key)].slice(-300))));
+  for (const x of due.slice(0, 5)) {
+    await self.registration.showNotification(x.title, { body: x.text, tag: x.key, icon: 'icon-192.png', lang: 'pt-BR' });
+  }
+}
+
+self.addEventListener('periodicsync', (e) => {
+  if (e.tag === 'uaitch-episodios') e.waitUntil(checkNotices());
+});
+self.addEventListener('message', (e) => {
+  if (e.data === 'avisos') e.waitUntil(checkNotices());
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window' }).then((all) => (all[0] ? all[0].focus() : self.clients.openWindow('./'))));
+});
 
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;

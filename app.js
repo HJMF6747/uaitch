@@ -75,12 +75,21 @@ function cleanItem(raw) {
       .map((h) => ({ t: Number(h.t), s: int(h.s, 0, null), e: int(h.e, 0, null), done: h.done === true }))
       .slice(-3000),
     meta: raw.meta === true,
+    tags: [...new Set((Array.isArray(raw.tags) ? raw.tags : []).filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().slice(0, 40)))].slice(0, 30),
+    // "2" é a nota da temporada 2; "2:5", do episódio 5 dela.
+    epRatings: Object.fromEntries(Object.entries(raw.epRatings && typeof raw.epRatings === 'object' ? raw.epRatings : {})
+      .filter(([k, v]) => /^\d+(:\d+)?$/.test(k) && int(v, 1, 0)).map(([k, v]) => [k, Math.min(5, Number(v))])),
   };
 }
+
+// Títulos tirados, com a hora: sem isso, a sincronização traria eles de volta.
+let deleted = {};
+const cleanDeleted = (raw) => Object.fromEntries(Object.entries(raw && typeof raw === 'object' ? raw : {}).filter(([, t]) => Number(t) > 0).map(([k, t]) => [k, Number(t)]));
 
 function load() {
   try {
     const data = JSON.parse(localStorage.getItem(KEY));
+    deleted = cleanDeleted(data?.deleted);
     return Array.isArray(data?.items) ? data.items.map(cleanItem).filter(Boolean) : [];
   } catch {
     return [];
@@ -98,7 +107,9 @@ const find = (id) => items.find((i) => i.id === id);
 
 function save() {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ version: 1, items }));
+    localStorage.setItem(KEY, JSON.stringify({ version: 1, items, deleted }));
+    queueSync();
+    mirrorNotices();
     return true;
   } catch {
     toast('Num deu pra salvar: o navegador tá sem espaço ou bloqueou os dados.');
@@ -113,6 +124,23 @@ function commit(message, before) {
 }
 
 const snapshot = () => JSON.stringify(items);
+
+// Volta ao que era antes. A hora nova faz o desfazer valer também nos outros aparelhos.
+function restore(before) {
+  const old = JSON.parse(before);
+  const now = Date.now();
+  const current = new Map(items.map((i) => [i.id, i]));
+  for (const i of old) {
+    if (JSON.stringify(current.get(i.id)) !== JSON.stringify(i)) i.updated = now;
+    delete deleted[i.id];
+    current.delete(i.id);
+  }
+  for (const id of current.keys()) deleted[id] = now;
+  items = old;
+  save();
+  render();
+  renderResults();
+}
 
 /* ---------- Progresso ---------- */
 
@@ -444,6 +472,12 @@ async function refreshAll(force = false) {
   if (force) toast(failed ? `Num consegui conferir ${failed} título(s). Tente de novo mais tarde.` : 'Conferido! Tá tudo atualizado.');
 }
 
+const animeResult = (m) => ({
+  id: `anilist:${m.id}`, type: 'anime', title: m.title.english || m.title.romaji, original: m.title.romaji,
+  year: m.startDate?.year || null, poster: m.coverImage?.large, single: m.format === 'MOVIE',
+  ...animeProgress(m),
+});
+
 const search = {
   async serie(q) {
     if (tmdbKey) return (await tmdb('search/tv', { query: q })).results.map((r) => tmdbResult('tv', r));
@@ -471,11 +505,7 @@ const search = {
   },
   async anime(q) {
     const d = await anilist(`query($q:String){Page(perPage:12){media(search:$q,type:ANIME,isAdult:false){${ANIME_FIELDS}}}}`, { q });
-    return d.Page.media.map((m) => ({
-      id: `anilist:${m.id}`, type: 'anime', title: m.title.english || m.title.romaji,
-      year: m.startDate?.year || null, poster: m.coverImage?.large, single: m.format === 'MOVIE',
-      ...animeProgress(m),
-    }));
+    return d.Page.media.map(animeResult);
   },
 };
 
@@ -577,7 +607,11 @@ function soonView() {
   const list = items
     .filter((i) => i.next && i.next.t > now && ['watching', 'want', 'done'].includes(i.status))
     .sort((a, b) => a.next.t - b.next.t);
-  if (!list.length) return [head('Vem aí', check), emptyBox('Tem nada marcado por enquanto.', 'Quando uma série ou anime das suas listas tiver episódio com data, ele aparece aqui.')];
+  const extras = el('div', { className: 'row' },
+    canNotify ? el('button', { type: 'button', textContent: notifyOn() ? 'Desligar avisos' : 'Me avisa', onclick: toggleNotices, 'data-act': 'avisos' }) : null,
+    list.length ? el('button', { type: 'button', textContent: 'Pôr no calendário', onclick: downloadCalendar, 'data-act': 'agenda' }) : null);
+  extras.style.marginTop = '14px';
+  if (!list.length) return [head('Vem aí', check), extras, emptyBox('Tem nada marcado por enquanto.', 'Quando uma série ou anime das suas listas tiver episódio com data, ele aparece aqui.')];
   const groups = { Hoje: [], 'Amanhã': [], 'Nos próximos 7 dias': [], 'Mais pra frente': [] };
   for (const i of list) {
     const d = daysUntil(i.next.t);
@@ -585,7 +619,7 @@ function soonView() {
     groups[key].push(line(i, [epText(i, i.next.s, i.next.e), i.where].filter(Boolean).join(', '),
       el('p', { className: 'when' }, shortDay(i.next.t), el('small', { textContent: i.next.exact ? clock(i.next.t) : whenText(i.next) }))));
   }
-  return [head('Vem aí', check), ...Object.entries(groups).filter(([, g]) => g.length).map(([title, g]) => group(title, g))];
+  return [head('Vem aí', check), extras, ...Object.entries(groups).filter(([, g]) => g.length).map(([title, g]) => group(title, g))];
 }
 
 function diaryView() {
@@ -654,15 +688,25 @@ function render() {
   if (focused) [...root.querySelectorAll('[data-act]')].find((b) => b.dataset.act === focused)?.focus({ preventScroll: true });
 }
 
+const allTags = () => [...new Set(items.flatMap((i) => i.tags))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+
 function renderLists() {
+
+  const tags = allTags();
+  const tag = tags.includes($('filterTag').value) ? $('filterTag').value : '';
+  $('filterTag').hidden = !tags.length;
+  $('filterTag').replaceChildren(el('option', { value: '', textContent: 'Todas as listas' }), ...tags.map((t) => el('option', { value: t, textContent: t })));
+  $('filterTag').value = tag;
+  const tagged = tag ? items.filter((i) => i.tags.includes(tag)) : items;
+  $('backupHint').hidden = !needsBackup();
 
   $('tabs').replaceChildren(...Object.entries(STATUS).map(([key, s]) =>
     el('button', { type: 'button', 'aria-pressed': String(key === tab), onclick: () => { tab = key; render(); $('tabs').querySelector('[aria-pressed=true]').focus(); } },
-      s.label, el('span', { textContent: items.filter((i) => i.status === key).length }))));
+      s.label, el('span', { textContent: tagged.filter((i) => i.status === key).length }))));
 
   const text = fold($('filterText').value.trim());
   const type = $('filterType').value;
-  const inTab = items.filter((i) => i.status === tab);
+  const inTab = tagged.filter((i) => i.status === tab);
   const shown = inTab.filter((i) => (!type || i.type === type) && fold(i.title).includes(text));
   const byTitle = (a, b) => a.title.localeCompare(b.title, 'pt-BR');
   shown.sort({
@@ -673,11 +717,11 @@ function renderLists() {
 
   if (shown.length) {
     $('list').replaceChildren(...shown.map(card));
-  } else if (inTab.length) {
+  } else if (inTab.length || tag) {
     $('list').replaceChildren(el('div', { className: 'empty' },
       el('h2', { textContent: 'Num achei esse trem não.' }),
       el('p', { textContent: `Nada em “${STATUS[tab].label}” bate com o filtro.` }),
-      el('button', { type: 'button', textContent: 'Limpar filtro', onclick: () => { $('filterText').value = ''; $('filterType').value = ''; render(); } })));
+      el('button', { type: 'button', textContent: 'Limpar filtro', onclick: () => { $('filterText').value = ''; $('filterType').value = ''; $('filterTag').value = ''; render(); } })));
   } else {
     $('list').replaceChildren(el('div', { className: 'empty' },
       el('h2', { textContent: STATUS[tab].empty }),
@@ -694,7 +738,7 @@ function toast(message, before) {
   if (before) {
     box.append(el('button', {
       type: 'button', textContent: 'Desfazer',
-      onclick: () => { items = JSON.parse(before); save(); render(); renderResults(); box.hidePopover(); },
+      onclick: () => { restore(before); box.hidePopover(); },
     }));
   }
   // Fora da janela aberta o botão Desfazer ficaria sem clique.
@@ -755,6 +799,7 @@ function renderTitle() {
       i.runtime ? el('p', { className: 'meta', textContent: i.single ? duration(i.runtime) : `Uns ${duration(i.runtime)} por episódio` }) : null,
       i.genres.length ? el('p', { className: 'meta', textContent: i.genres.map((g) => GENRES[g] || g).join(', ') }) : null,
       i.where ? el('p', { className: 'meta', textContent: `Onde assistir: ${i.where}` }) : null,
+      i.tags.length ? el('p', { className: 'meta', textContent: `Nas listas: ${i.tags.join(', ')}` }) : null,
       i.rating ? el('p', { className: 'meta', textContent: `Nota ${i.rating}: ${RATINGS[i.rating]}` }) : null)),
     text ? el('p', { className: 'progress-text', textContent: text }) : null,
     t && i.status !== 'done' ? el('progress', { max: t.total, value: t.seen, 'aria-label': `${t.seen} de ${t.total} episódios` }) : null,
@@ -765,6 +810,21 @@ function renderTitle() {
     i.notes ? el('p', { className: 'meta', textContent: `Sua anotação: ${i.notes}` }) : null,
   ].filter(Boolean));
   renderEpisodes(i);
+}
+
+function rateSelect(i, key, label) {
+  const s = el('select', { className: 'rate', 'aria-label': label, 'data-act': `rate:${key}`, onchange: (e) => {
+    const item = find(i.id);
+    if (!item) return;
+    const before = snapshot();
+    const n = Number(e.target.value);
+    if (n) item.epRatings[key] = n;
+    else delete item.epRatings[key];
+    item.updated = Date.now();
+    commit(n ? `Nota ${n}: ${RATINGS[n]}` : 'Nota apagada', before);
+  } }, ...RATINGS.map((text, n) => el('option', { value: String(n), textContent: n ? `${n} ${text}` : 'Nota' })));
+  s.value = String(i.epRatings[key] || 0);
+  return s;
 }
 
 function renderEpisodes(i) {
@@ -808,7 +868,8 @@ function renderEpisodes(i) {
     },
     el('span', { className: 'box', 'aria-hidden': 'true', textContent: seen ? '✓' : '' }),
     el('span', { className: 'ep-name' }, el('b', { textContent: `Ep. ${x.e}` }), x.name && !/^epis[oó]d(io|e) \d+$/i.test(x.name) ? ` ${x.name}` : ''),
-    x.t !== null ? el('small', { textContent: fullDate(x.t) }) : ''));
+    x.t !== null ? el('small', { textContent: fullDate(x.t) }) : ''),
+    seen ? rateSelect(i, `${p.s}:${x.e}`, `Nota do episódio ${x.e}`) : null);
   });
 
   const status = loading ? 'Buscano os episódios…'
@@ -818,6 +879,8 @@ function renderEpisodes(i) {
   box.replaceChildren(
     el('div', { className: 'ep-head' }, el('h3', { textContent: 'Episódios' }), picker),
     el('p', { className: 'hint', role: 'status', textContent: status }),
+    ...(rows.length && (p.s < i.season || (p.s === i.season && i.ep > 0)) && i.type !== 'anime'
+      ? [el('label', { className: 'row season-rate' }, `Nota da temporada ${p.s}`, rateSelect(i, String(p.s), `Nota da temporada ${p.s}`))] : []),
     el('ul', { className: 'eps' }, ...rows));
 }
 
@@ -900,6 +963,7 @@ async function addItem(result, status) {
   const item = cleanItem({ ...result, ...extra, whereAuto: extra.where ?? result.where, status, updated: Date.now() });
   // Pode ter sido visto há anos: não entra no diário de hoje.
   if (status === 'done') finish(item, false);
+  delete deleted[item.id];
   items.push(item);
   tab = status;
   view = 'lists';
@@ -944,6 +1008,8 @@ function openEdit(id) {
   form.rating.value = String(i.rating);
   form.notes.value = i.notes;
   form.where.value = i.where;
+  form.newTag.value = '';
+  $('tagBoxes').replaceChildren(...allTags().map((t) => el('label', {}, el('input', { type: 'checkbox', name: 'tag', value: t, checked: i.tags.includes(t) }), t)));
   showRating();
   limitEpisode();
   $('editDialog').showModal();
@@ -970,6 +1036,10 @@ form.addEventListener('submit', (e) => {
   i.rating = Number(form.rating.value);
   i.notes = form.notes.value.trim();
   i.where = form.where.value.trim();
+  const chosen = [...$('tagBoxes').querySelectorAll('input:checked')].map((b) => b.value);
+  const fresh = form.newTag.value.trim();
+  if (fresh) chosen.push(allTags().find((t) => fold(t) === fold(fresh)) || fresh);
+  i.tags = [...new Set(chosen)];
   if (form.status.value === 'done' && !wasDone) finish(i);
   else i.status = form.status.value;
   i.updated = Date.now();
@@ -982,48 +1052,47 @@ $('deleteBtn').onclick = () => {
   if (!i) return;
   const before = snapshot();
   items = items.filter((x) => x.id !== i.id);
+  deleted[i.id] = Date.now();
   $('editDialog').close();
   commit(`${i.title} saiu da lista`, before);
 };
 
 /* ---------- Cópia de segurança ---------- */
 
-$('exportBtn').onclick = async () => {
-  const name = `uaitch-${new Date().toISOString().slice(0, 10)}.json`;
-  const file = new File([JSON.stringify({ version: 1, items }, null, 2)], name, { type: 'application/json' });
+const BACKUP_KEY = 'uaitch.copia';
+const DAY = 864e5;
+
+function needsBackup() {
+  if (items.length < 3 || sync?.token) return false;
+  const last = Number(localStorage.getItem(BACKUP_KEY));
+  if (!last) { try { localStorage.setItem(BACKUP_KEY, Date.now()); } catch { /* sem armazenamento */ } return false; }
+  return Date.now() - last > 14 * DAY && items.some((i) => i.updated > last);
+}
+
+async function deliverFile(file) {
   // No celular, o menu Compartilhar é mais confiável que o download.
   if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file] });
-      return;
+      return true;
     } catch (err) {
-      if (err.name === 'AbortError') return;
+      if (err.name === 'AbortError') return false;
     }
   }
   const url = URL.createObjectURL(file);
-  el('a', { href: url, download: name }).click();
+  el('a', { href: url, download: file.name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-};
-$('importBtn').onclick = () => $('importFile').click();
-$('importFile').onchange = async (e) => {
-  const file = e.target.files[0];
-  e.target.value = '';
-  if (!file) return;
-  let incoming;
-  try {
-    const data = JSON.parse(await file.text());
-    incoming = data.items.map(cleanItem).filter(Boolean);
-  } catch {
-    return toast('Esse arquivo num é uma cópia do Uaitch.');
-  }
-  if (!incoming.length) return toast('Essa cópia tá vazia, sô.');
-  const before = snapshot();
-  const merged = new Map(items.map((i) => [i.id, i]));
-  incoming.forEach((i) => merged.set(i.id, i));
-  items = [...merged.values()];
-  commit(`Títulos trazidos da cópia: ${incoming.length}`, before);
-};
+}
 
+async function backup() {
+  const name = `uaitch-${new Date().toISOString().slice(0, 10)}.json`;
+  if (await deliverFile(new File([JSON.stringify({ version: 1, items }, null, 2)], name, { type: 'application/json' })) === false) return;
+  localStorage.setItem(BACKUP_KEY, Date.now());
+  render();
+}
+$('exportBtn').onclick = backup;
+$('backupNow').onclick = backup;
+$('backupLater').onclick = () => { localStorage.setItem(BACKUP_KEY, Date.now() - 11 * DAY); render(); };
 /* ---------- Chave do TMDB ---------- */
 
 const linkable = () => items.filter((i) => /^(tvmaze|wikipedia):/.test(i.id));
@@ -1110,7 +1179,10 @@ $('linkBtn').onclick = async () => {
       if (!season || (!i.single && season.count !== null && i.ep > season.count)) continue;
       if (i.where === target.channel) i.whereAuto = i.where;
       applyFresh(i, fresh);
+      deleted[id] = Date.now();
+      delete deleted[target.id];
       i.id = target.id;
+      i.updated = Date.now();
       moved++;
     } catch { /* fica no catálogo antigo */ }
     await new Promise((r) => setTimeout(r, id.startsWith('tvmaze:') ? 500 : 100));
@@ -1141,7 +1213,7 @@ $('manualAdd').onclick = () => {
 };
 form.season.oninput = limitEpisode;
 $('ratings').onchange = showRating;
-['filterText', 'filterType', 'sort'].forEach((id) => { $(id).oninput = render; });
+['filterText', 'filterType', 'filterTag', 'sort'].forEach((id) => { $(id).oninput = render; });
 document.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => b.closest('dialog').close(); });
 window.addEventListener('storage', (e) => { if (e.key === KEY) { items = load(); render(); } });
 
@@ -1170,7 +1242,12 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
 // Pede ao navegador para não apagar as listas quando faltar espaço.
 if (items.length) navigator.storage?.persist?.().catch(() => {});
 
-render();
-refreshAll();
+// Chamado no fim do index.html, quando os outros arquivos já carregaram.
+async function startApp() {
+  render();
+  await syncNow();
+  await refreshAll();
+  pokeNotices();
+}
 // Instalado, o app fica aberto por dias: confere de novo quando a pessoa volta.
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); refreshAll(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) startApp(); });

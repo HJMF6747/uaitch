@@ -36,11 +36,19 @@
       <option value="filme">Filmes</option>
       <option value="anime">Animes</option>
     </select>
+    <select id="filterTag" aria-label="Suas listas" hidden></select>
     <select id="sort" aria-label="Ordem">
       <option value="recent">Mexidos por último</option>
       <option value="title">Título, A a Z</option>
       <option value="rating">Maior nota</option>
     </select>
+  </div>
+  <div id="backupHint" class="notice" hidden>
+    <p>Faz tempo que cê num guarda uma cópia das listas. Se o celular quebrar, elas vão junto.</p>
+    <div class="row">
+      <button type="button" class="primary" id="backupNow">Baixar cópia</button>
+      <button type="button" id="backupLater">Depois</button>
+    </div>
   </div>
   <section id="list" class="list" aria-label="Títulos"></section>
 </div>
@@ -48,13 +56,14 @@
 </main>
 
 <footer>
-  <p>Suas listas ficam só neste aparelho. Faça uma cópia de vez em quando.</p>
+  <p id="storageNote"></p>
   <div class="row">
     <button type="button" id="installBtn" hidden>Instalar o app</button>
     <button type="button" id="tmdbBtn" data-tmdb>Catálogo em português</button>
+    <button type="button" id="syncBtn"></button>
     <button type="button" id="exportBtn">Baixar cópia</button>
-    <button type="button" id="importBtn">Trazer cópia</button>
-    <input type="file" id="importFile" accept=".json,application/json" hidden>
+    <button type="button" id="importBtn">Trazer listas</button>
+    <input type="file" id="importFile" accept=".json,.zip,.csv,.xml,.gz" hidden>
   </div>
   <p id="iosHint" hidden>Pra instalar no iPhone: abra no Safari, toque em Compartilhar e depois em Adicionar à Tela de Início.</p>
   <p class="credits">Dados de <a href="https://www.tvmaze.com" target="_blank" rel="noopener">TVmaze</a>, <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a> e <a href="https://pt.wikipedia.org" target="_blank" rel="noopener">Wikipédia</a>.</p>
@@ -105,6 +114,45 @@
   </form>
 </dialog>
 
+<dialog id="importDialog" aria-labelledby="importTitle">
+  <div class="dialog-head">
+    <h2 id="importTitle">Trazer listas de outro app</h2>
+    <button type="button" class="close" data-close aria-label="Fechar">✕</button>
+  </div>
+  <p id="importStatus" role="status"></p>
+  <p id="importHint" class="hint">Com o catálogo em português ligado, mais séries e filmes são encontrados. Se for ligar, faça isso antes.</p>
+  <div id="importMissing"></div>
+  <div class="row end">
+    <button type="button" id="importCancel">Agora não</button>
+    <button type="button" class="primary" id="importStart">Trazer pro Uaitch</button>
+  </div>
+</dialog>
+
+<dialog id="syncDialog" aria-labelledby="syncTitle">
+  <form id="syncForm" method="dialog">
+    <div class="dialog-head">
+      <h2 id="syncTitle">Sincronizar aparelhos</h2>
+      <button type="button" class="close" data-close aria-label="Fechar">✕</button>
+    </div>
+    <div id="syncOff" class="stack">
+      <p>Deixa as mesmas listas no celular e no PC, guardadas na sua conta do GitHub.</p>
+      <ol>
+        <li>Abra <a href="https://github.com/settings/tokens/new?scopes=gist&amp;description=Uaitch" target="_blank" rel="noopener">esta página do GitHub</a>. Ela já vem com a permissão “gist” marcada; num marque mais nenhuma.</li>
+        <li>Escolha a validade e crie a chave.</li>
+        <li>Copie e cole aqui. Repita no outro aparelho.</li>
+      </ol>
+      <label class="field">Chave do GitHub <input type="password" name="token" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+      <p class="hint">As listas e anotações vão pra um Gist secreto: ele num aparece no seu perfil, mas quem tiver o endereço exato consegue ler. A chave fica só neste aparelho.</p>
+      <button type="submit" class="primary" id="syncConnect">Ligar</button>
+    </div>
+    <p id="syncStatus" role="status"></p>
+    <div id="syncOn" class="row end" hidden>
+      <button type="button" class="danger" id="syncStop">Desligar aqui</button>
+      <button type="button" class="primary" id="syncNowBtn">Sincronizar agora</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="titleDialog" aria-labelledby="titleName">
   <div class="dialog-head">
     <h2 id="titleName"></h2>
@@ -133,6 +181,11 @@
       <div class="segments" id="ratings"></div>
       <p class="hint" id="ratingText"></p>
     </fieldset>
+    <fieldset>
+      <legend>Suas listas</legend>
+      <div id="tagBoxes" class="tag-boxes"></div>
+      <label class="field sub">Criar lista nova <input type="text" name="newTag" maxlength="40" placeholder="Pra vê com a família"></label>
+    </fieldset>
     <label class="field">Anotações <textarea name="notes" rows="3" maxlength="2000" placeholder="Quem indicou, o que cê achou…"></textarea></label>
     <div class="row end">
       <button type="button" class="danger" id="deleteBtn">Tirar da lista</button>
@@ -143,5 +196,9 @@
 
 <div id="toast" class="toast" role="status" popover="manual"></div>
 <script src="app.js"></script>
+<script src="notify.js"></script>
+<script src="import.js"></script>
+<script src="sync.js"></script>
+<script>startApp();</script>
 </body>
 </html>
