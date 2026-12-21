@@ -58,6 +58,9 @@ button:disabled { opacity: .6; cursor: default; }
 .views button { flex: 1; padding: 8px 6px; }
 .views button[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--bg); }
 
+.areas { margin-bottom: 12px; }
+.areas button[aria-pressed=true] { background: var(--rim); border-color: var(--rim); color: var(--card); }
+
 .tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; border-bottom: 3px solid var(--rim); padding: 4px 4px 0; }
 .tabs button {
   flex: none; border: 0; background: none; border-radius: 10px 10px 0 0; padding: 10px 16px; color: var(--muted);
@@ -123,6 +126,7 @@ dialog > * + *, form > * + * { margin-top: 14px; }
 .close { width: 44px; padding: 0; flex: none; }
 #query { width: 100%; }
 .segments { display: flex; gap: 6px; }
+.kinds { display: grid; grid-template-columns: repeat(3, 1fr); }
 .segments label { flex: 1; position: relative; cursor: pointer; }
 .segments input { position: absolute; inset: 0; opacity: 0; cursor: pointer; margin: 0; width: 100%; height: 100%; }
 .segments span { display: grid; place-items: center; min-height: 44px; border: 1.5px solid var(--line); border-radius: 10px; font-weight: 600; }
@@ -190,7 +194,8 @@ dialog a { color: inherit; }
 #tmdbHint, #linkBtn { width: 100%; }
 #tmdbCredits { display: grid; gap: 6px; justify-items: start; }
 .field { display: grid; gap: 5px; font-weight: 600; }
-.field > * { font-weight: 400; width: 100%; }
+.field > :not(span) { font-weight: 400; width: 100%; }
+.reading { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; align-items: end; margin-top: 10px; }
 .numbers { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 12px; align-items: end; }
 fieldset { border: 0; padding: 0; margin-inline: 0; }
 legend { font-weight: 600; padding: 0 0 5px; }

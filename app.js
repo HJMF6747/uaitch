@@ -8,7 +8,31 @@ const STATUS = {
   done: { label: 'Cabô', empty: 'Cabô nada ainda.', tip: 'O que cê terminar aparece aqui.' },
   dropped: { label: 'Larguei mão', empty: 'Cê num largou mão de nada.', tip: 'Se um trem ficar ruim, pode deixar aqui sem dó.' },
 };
-const TYPES = { serie: 'Série', filme: 'Filme', anime: 'Anime' };
+// As mesmas listas, com nome de leitura.
+const READ_STATUS = {
+  watching: { label: 'Tô leno', empty: 'Uai, cê num tá leno nada?', tip: 'Ponha um mangá, manhwa ou livro na lista e comece hoje.' },
+  want: { label: 'Vô lê', empty: 'Uai, tem nada aqui não, sô!', tip: 'Guarde aqui o que cê quer ler depois.' },
+  paused: { label: 'Dei um tempo', empty: 'Tem nada parado, uai.', tip: 'Cansou mas vai voltar? Deixe aqui que o lugar fica marcado.' },
+  done: { label: 'Cabô', empty: 'Cabô nada ainda.', tip: 'O que cê terminar de ler aparece aqui.' },
+  dropped: STATUS.dropped,
+};
+const TYPES = { serie: 'Série', filme: 'Filme', anime: 'Anime', manga: 'Mangá', manhwa: 'Manhwa', manhua: 'Manhua', livro: 'Livro' };
+const AREAS = {
+  watch: { label: 'Pra vê', types: { serie: 'Séries', filme: 'Filmes', anime: 'Animes' } },
+  read: { label: 'Pra lê', types: { manga: 'Mangás', manhwa: 'Manhwas', manhua: 'Manhuas', livro: 'Livros' } },
+};
+// Vale pro título ou só pro tipo.
+const isReading = (x) => Object.hasOwn(AREAS.read.types, x?.type ?? x);
+const areaOf = (x) => (isReading(x) ? 'read' : 'watch');
+const statusOf = (x, key) => (isReading(x) ? READ_STATUS : STATUS)[key];
+// Na leitura, "ep" guarda o último capítulo ou a página em que parou.
+const UNITS = {
+  episode: { short: 'Ep.', one: 'episódio', many: 'episódios', the: 'o' },
+  chapter: { short: 'Cap.', one: 'capítulo', many: 'capítulos', the: 'o' },
+  page: { short: 'Pág.', one: 'página', many: 'páginas', the: 'a' },
+};
+const unitOf = (x) => { const type = x?.type ?? x; return type === 'livro' ? UNITS.page : isReading(type) ? UNITS.chapter : UNITS.episode; };
+const amount = (x, n) => `${n} ${n === 1 ? unitOf(x).one : unitOf(x).many}`;
 const RATINGS = ['', 'Ruim que dói', 'Meia-boca', 'Dá pro gasto', 'Bão', 'Trem bão demais da conta'];
 
 const GENRES = {
@@ -52,7 +76,7 @@ function cleanId(raw) {
   const id = String(plain(raw)).slice(0, 300);
   if (!id) return `manual:${crypto.randomUUID()}`;
   // O número vai no endereço do catálogo: qualquer outra coisa ali não é de confiança.
-  return /^(tvmaze|anilist|wikipedia|tmdb-tv|tmdb-movie):(?!\d+$)/.test(id) ? `manual:${id}` : id;
+  return /^(tvmaze|anilist|anilist-manga|openlibrary|wikipedia|tmdb-tv|tmdb-movie):(?!\d+$)/.test(id) ? `manual:${id}` : id;
 }
 
 function cleanSeasons(raw) {
@@ -74,7 +98,7 @@ function cleanItem(raw) {
     id: cleanId(raw.id),
     title: raw.title.trim().slice(0, 300),
     type: raw.type,
-    single: raw.type === 'filme' || raw.single === true,
+    single: raw.type === 'filme' || (raw.single === true && !isReading(raw)),
     year: int(raw.year, 1800, null),
     poster: /^https:\/\//.test(plain(raw.poster)) ? raw.poster : '',
     status: Object.hasOwn(STATUS, raw.status) ? raw.status : 'want',
@@ -93,6 +117,8 @@ function cleanItem(raw) {
     where: typeof raw.where === 'string' ? raw.where.slice(0, 80) : '',
     whereAuto: typeof raw.whereAuto === 'string' ? raw.whereAuto.slice(0, 80) : '',
     about: typeof raw.about === 'string' ? raw.about.slice(0, 1500) : '',
+    author: typeof raw.author === 'string' ? raw.author.slice(0, 120) : '',
+    volumes: int(raw.volumes, 1, null),
     rewatches: int(raw.rewatches, 0, 0),
     history: (Array.isArray(raw.history) ? raw.history : [])
       .filter((h) => date(h?.t))
@@ -127,6 +153,8 @@ function load() {
 
 let items = load();
 let tab = 'watching';
+let area = 'watch';
+try { if (localStorage.getItem('uaitch.area') === 'read') area = 'read'; } catch { /* começa no Pra vê */ }
 let view = 'lists';
 let editingId = null;
 const busy = new Set();
@@ -214,12 +242,12 @@ function progressText(i) {
   if (i.single) return '';
   if (i.status === 'done' && !hasNew(i)) {
     const t = totals(i);
-    return t ? `${t.total} episódio${t.total > 1 ? 's' : ''}` : '';
+    return t ? amount(i, t.total) : '';
   }
   if (!i.ep && i.season === i.seasons[0].n) return 'Num começou ainda';
   const s = currentSeason(i);
-  const ep = `Ep. ${i.ep}${s?.count ? ` de ${s.count}` : ''}`;
-  return i.type === 'anime' && i.seasons.length === 1 ? ep : `Temp. ${i.season}, ${ep.toLowerCase()}`;
+  const ep = `${unitOf(i).short} ${i.ep}${s?.count ? ` de ${s.count}` : ''}`;
+  return isReading(i) || (i.type === 'anime' && i.seasons.length === 1) ? ep : `Temp. ${i.season}, ${ep.toLowerCase()}`;
 }
 
 function finish(i, record = true) {
@@ -254,7 +282,7 @@ async function advance(id) {
   if (atEnd(i) && !i.ended) {
     save();
     render();
-    toast(isCatalog(i) ? 'Cê tá em dia, uai! Num saiu episódio novo ainda.' : 'Cabô a temporada! Pra seguir, mude a temporada em Editar.');
+    toast(isCatalog(i) ? 'Cê tá em dia, uai! Num saiu episódio novo ainda.' : isReading(i) ? 'Cê já leu até onde tinha, uai!' : 'Cabô a temporada! Pra seguir, mude a temporada em Editar.');
     return;
   }
   if (!atEnd(i)) {
@@ -285,7 +313,7 @@ function setStatus(id, status) {
   if (status === 'done') finish(i);
   else i.status = status;
   i.updated = Date.now();
-  commit(`${i.title} foi pra “${STATUS[status].label}”`, before);
+  commit(`${i.title} foi pra “${statusOf(i, status).label}”`, before);
 }
 
 // Toque em um episódio: marca até ele. No último visto, desmarca só esse.
@@ -334,7 +362,29 @@ function watchAgain(id) {
   i.ep = 0;
   i.status = 'watching';
   i.updated = Date.now();
-  commit(`Bora vê ${i.title} de novo!`, before);
+  commit(`Bora ${isReading(i) ? 'lê' : 'vê'} ${i.title} de novo!`, before);
+}
+
+// Marca até onde leu. No livro, também acerta o total, que muda de edição pra edição.
+function markRead(id, ep, total) {
+  const i = find(id);
+  if (!i) return;
+  const before = snapshot();
+  const s = i.seasons[0];
+  if (total !== undefined) s.count = total;
+  const wasDone = i.status === 'done';
+  const forward = ep > i.ep;
+  i.season = s.n;
+  i.ep = s.count === null ? ep : Math.min(ep, s.count);
+  if (forward && i.ep) i.history.push({ t: Date.now(), s: s.n, e: i.ep, done: false });
+  i.updated = Date.now();
+  if (atEnd(i) && i.ended) {
+    finish(i, false);
+    if (forward && !wasDone) i.history.at(-1).done = true;
+    return commit(wasDone ? `${i.title}: ${progressText(i)}` : `Cabô ${i.title}! Que trem bão, sô.`, before);
+  }
+  if (i.ep || i.status !== 'want') i.status = 'watching';
+  commit(`${i.title}: ${progressText(i)}`, before);
 }
 
 /* ---------- Catálogos ---------- */
@@ -373,6 +423,50 @@ function animeProgress(m) {
     runtime: m.duration, genres: m.genres || [], about: plainText(m.description),
     where: BR_STREAMING.filter((s) => m.externalLinks?.some((l) => l.type === 'STREAMING' && l.site === s)).join(', '),
   };
+}
+
+/* Mangás, manhwas e manhuas também são do AniList. Enquanto a obra não termina, ele não diz quantos capítulos saíram. */
+const MANGA_FIELDS = 'id title{romaji english} description(asHtml:false) chapters volumes status countryOfOrigin startDate{year} coverImage{large} genres staff(perPage:1,sort:RELEVANCE){nodes{name{full}}}';
+
+function mangaProgress(m) {
+  return {
+    seasons: [{ n: 1, count: m.chapters || null }], ended: m.status === 'FINISHED' || m.status === 'CANCELLED', synced: Date.now(), meta: true,
+    next: null, genres: m.genres || [], about: plainText(m.description), volumes: m.volumes || null, author: m.staff?.nodes?.[0]?.name?.full || '',
+  };
+}
+
+const mangaResult = (m) => ({
+  id: `anilist-manga:${m.id}`, type: { KR: 'manhwa', CN: 'manhua', TW: 'manhua' }[m.countryOfOrigin] || 'manga',
+  title: m.title.english || m.title.romaji, original: m.title.romaji, year: m.startDate?.year || null, poster: m.coverImage?.large,
+  ...mangaProgress(m),
+});
+
+async function searchManga(q, type) {
+  const d = await anilist(`query($q:String){Page(perPage:20){media(search:$q,type:MANGA,isAdult:false,format_not:NOVEL,sort:SEARCH_MATCH){${MANGA_FIELDS}}}}`, { q });
+  const list = d.Page.media.map(mangaResult);
+  // Muita gente confunde mangá com manhwa: mostra os dois, com o tipo escolhido na frente.
+  const wanted = (r) => r.type === type || (type === 'manhwa' && r.type === 'manhua');
+  return [...list.filter(wanted), ...list.filter((r) => !wanted(r))].slice(0, 12);
+}
+
+/* Livros: Open Library, da mesma turma do Internet Archive. */
+async function searchBooks(q) {
+  const params = new URLSearchParams({
+    q, limit: '12', lang: baseLang(),
+    fields: 'key,title,author_name,first_publish_year,cover_i,number_of_pages_median,editions,editions.title,editions.cover_i,editions.number_of_pages',
+  });
+  const d = await getJSON(`https://openlibrary.org/search.json?${params}`);
+  return d.docs.map((b) => {
+    // A edição vem no idioma do aparelho, quando existe.
+    const edition = b.editions?.docs?.[0] || {};
+    const cover = [edition.cover_i, b.cover_i].find((c) => c > 0);
+    const pages = int(edition.number_of_pages, 1, null) ?? int(b.number_of_pages_median, 1, null);
+    return {
+      id: `openlibrary:${/^\/works\/OL(\d+)W$/.exec(b.key)?.[1] || ''}`, type: 'livro', title: String(edition.title || b.title || '').trim(), original: b.title,
+      year: b.first_publish_year || null, author: b.author_name?.[0] || '', ended: true, meta: true, seasons: [{ n: 1, count: pages }],
+      poster: cover ? `https://covers.openlibrary.org/b/id/${cover}-L.jpg` : '',
+    };
+  }).filter((r) => r.id !== 'openlibrary:');
 }
 
 /* TMDB: opcional, com a chave da própria pessoa. Fica fora das listas e da cópia. */
@@ -434,6 +528,9 @@ async function fetchProgress(id) {
     const d = await anilist(`query($id:Int){Media(id:$id){${ANIME_FIELDS}}}`, { id: Number(ref) });
     return animeProgress(d.Media);
   }
+  if (source === 'anilist-manga') {
+    return mangaProgress((await anilist(`query($id:Int){Media(id:$id){${MANGA_FIELDS}}}`, { id: Number(ref) })).Media);
+  }
   if (source === 'tmdb-tv' || source === 'tmdb-movie') return tmdbProgress(source.slice(5), ref);
   if (source !== 'tvmaze') return {};
   const show = await getJSON(`https://api.tvmaze.com/shows/${ref}?embed=episodes`);
@@ -479,7 +576,7 @@ async function fetchEpisodes(id, season) {
    fora das listas, pra não repetir a busca. */
 const deviceLang = () => (/^[a-z]{2,3}(-[a-z0-9]+)*$/i.test(navigator.language || '') ? navigator.language : 'pt-BR');
 const baseLang = (lang = deviceLang()) => lang.split('-')[0].toLowerCase();
-const catalogLang = (i) => (/^(tvmaze|anilist):/.test(i.id) ? 'en' : 'pt-BR');
+const catalogLang = (i) => (/^(tvmaze|anilist|anilist-manga|openlibrary):/.test(i.id) ? 'en' : 'pt-BR');
 // O texto que veio junto com o título, se já estiver no idioma do aparelho.
 const readyAbout = (i) => (i.about && baseLang(catalogLang(i)) === baseLang() ? i.about : '');
 
@@ -556,24 +653,25 @@ async function wikiIntro(lang, page) {
 }
 
 // Só vale página com o mesmo nome (sem contar maiúsculas, pontuação e parênteses) e que fale de anime ou mangá.
-async function wikiAnime(lang, name) {
+async function wikiNamed(lang, name, fits) {
   const plain = (s) => fold(s.replace(/\s*\([^)]*\)$/, '')).replace(/[^\p{L}\p{N}]/gu, '');
-  const search = firstSeason(name).replace(/[’‘]/g, "'");
+  const search = name.replace(/[’‘]/g, "'");
   const { query } = await wiki(`${lang}.wikipedia.org`, {
-    generator: 'prefixsearch', gpssearch: search, gpslimit: '5', prop: 'extracts', exintro: '1', explaintext: '1', exlimit: '5', redirects: '1',
+    generator: 'prefixsearch', gpssearch: search, gpslimit: '5', prop: 'extracts|pageprops', ppprop: 'disambiguation', exintro: '1', explaintext: '1', exlimit: '5', redirects: '1',
   });
   const same = (p) => [p.title, ...(query.redirects || []).filter((x) => x.to === p.title).map((x) => x.from)].some((s) => plain(s) === plain(search));
   return Object.values(query?.pages || {}).sort((a, b) => a.index - b.index)
-    .find((p) => same(p) && /anim[eé]|mang[aá]|light novel|アニメ|漫画/i.test(p.extract || ''))?.extract.trim() || '';
+    .find((p) => same(p) && p.pageprops?.disambiguation === undefined && fits(p.extract || ''))?.extract.trim() || '';
 }
+const wikiAnime = (lang, name) => wikiNamed(lang, firstSeason(name), (text) => /anim[eé]|mang[aá]|manhwa|manhua|webtoon|light novel|アニメ|漫画/i.test(text));
 
 // O Wikidata guarda o número de cada título nos catálogos: leva à página certa sem adivinhar pelo nome.
-const WIKIDATA_IDS = { tvmaze: 'P8600', anilist: 'P8729', 'tmdb-tv': 'P4983', 'tmdb-movie': 'P4947' };
+const WIKIDATA_IDS = { tvmaze: 'P8600', anilist: 'P8729', 'anilist-manga': 'P8731', openlibrary: 'P648', 'tmdb-tv': 'P4983', 'tmdb-movie': 'P4947' };
 async function wikiAbout(i) {
   const [source, ref] = i.id.split(':');
   const lang = baseLang();
   if (!/^\d+$/.test(ref)) return '';
-  if (source === 'anilist') {
+  if (source === 'anilist' || source === 'anilist-manga') {
     // A página costuma ser do mangá, sem ligação com o número do anime. O nome resolve, se o texto for mesmo de anime.
     const text = await wikiAnime(lang, i.title);
     if (text) return text;
@@ -584,10 +682,16 @@ async function wikiAbout(i) {
     }
   }
   let title;
+  // Livro tem muito xará: só vale a página que cita o autor.
+  const surname = source === 'openlibrary' && fold((i.author || '').trim().split(/\s+/).at(-1));
+  if (surname) {
+    const text = await wikiNamed(lang, i.title, (x) => fold(x).includes(surname));
+    if (text) return text;
+  }
   if (source === 'wikipedia') {
     title = firstPage(await wiki('pt.wikipedia.org', { prop: 'langlinks', lllang: lang, pageids: ref }))?.langlinks?.[0]?.['*'];
   } else if (WIKIDATA_IDS[source]) {
-    const entity = (await wiki('www.wikidata.org', { list: 'search', srsearch: `haswbstatement:${WIKIDATA_IDS[source]}=${ref}`, srlimit: '1' })).query?.search?.[0]?.title;
+    const entity = (await wiki('www.wikidata.org', { list: 'search', srsearch: `haswbstatement:${WIKIDATA_IDS[source]}=${source === 'openlibrary' ? `OL${ref}W` : ref}`, srlimit: '1' })).query?.search?.[0]?.title;
     if (!entity) return '';
     const site = `${lang}wiki`;
     title = (await wiki('www.wikidata.org', { action: 'wbgetentities', ids: entity, props: 'sitelinks', sitefilter: site })).entities?.[entity]?.sitelinks?.[site]?.title;
@@ -602,23 +706,30 @@ async function sourceAbout(i) {
   if (i.about) return { text: i.about, lang };
   if (source === 'wikipedia') return { text: await wikiIntro('pt', { pageids: ref }), lang };
   if (source === 'tvmaze') return { text: plainText((await getJSON(`https://api.tvmaze.com/shows/${ref}`)).summary), lang };
-  if (source === 'anilist') return { text: plainText((await anilist('query($id:Int){Media(id:$id){description(asHtml:false)}}', { id: Number(ref) })).Media.description), lang };
+  if (source === 'openlibrary') {
+    const { description: d } = await getJSON(`https://openlibrary.org/works/OL${ref}W.json`);
+    return { text: String((typeof d === 'string' ? d : d?.value) || '').trim(), lang };
+  }
+  if (source.startsWith('anilist')) return { text: plainText((await anilist('query($id:Int){Media(id:$id){description(asHtml:false)}}', { id: Number(ref) })).Media.description), lang };
   if (source.startsWith('tmdb-') && tmdbKey) return { text: await tmdbOverview(source.slice(5), ref, 'en-US'), lang: 'en' };
   return { text: '', lang };
 }
+
+// Corta no fim de uma palavra, nunca no meio.
+const shorten = (text) => (text.length <= 1500 ? text : `${text.slice(0, 1499).replace(/\s+\S*$/, '')}…`);
 
 async function fetchAbout(i) {
   let retry = false; // algo falhou no caminho: vale tentar de novo quando abrir outra vez
   const attempt = async (job) => { try { return await job(); } catch { retry = true; return null; } };
   const sameLang = baseLang(catalogLang(i)) === baseLang();
   let own = sameLang ? await attempt(() => sourceAbout(i)) : null;
-  if (own?.text && baseLang(own.lang) === baseLang()) return { ...own, text: own.text.slice(0, 1500) };
+  if (own?.text && baseLang(own.lang) === baseLang()) return { ...own, text: shorten(own.text) };
   for (const look of [tmdbAbout, wikiAbout]) {
     const text = await attempt(() => look(i));
-    if (text) return { text: text.slice(0, 1500), lang: deviceLang() };
+    if (text) return { text: shorten(text), lang: deviceLang() };
   }
   own ||= await attempt(() => sourceAbout(i));
-  return { text: (own?.text || '').slice(0, 1500), lang: own?.lang || '', retry };
+  return { text: shorten(own?.text || ''), lang: own?.lang || '', retry };
 }
 
 function aboutOf(i) {
@@ -668,16 +779,18 @@ async function refreshAll(force = false) {
   let failed = 0;
   const apply = (id, fresh) => { const i = find(id); if (i) applyFresh(i, fresh); };
 
-  const animes = due.filter((i) => i.id.startsWith('anilist:')).map((i) => Number(i.id.split(':')[1]));
-  for (let k = 0; k < animes.length; k += 50) {
-    const ids = animes.slice(k, k + 50);
-    try {
-      const d = await anilist(`query($ids:[Int]){Page(perPage:50){media(id_in:$ids,type:ANIME){${ANIME_FIELDS}}}}`, { ids });
-      d.Page.media.forEach((m) => apply(`anilist:${m.id}`, animeProgress(m)));
-    } catch { failed += ids.length; }
+  for (const [source, type, fields, read] of [['anilist', 'ANIME', ANIME_FIELDS, animeProgress], ['anilist-manga', 'MANGA', MANGA_FIELDS, mangaProgress]]) {
+    const refs = due.filter((i) => i.id.startsWith(`${source}:`)).map((i) => Number(i.id.split(':')[1]));
+    for (let k = 0; k < refs.length; k += 50) {
+      const ids = refs.slice(k, k + 50);
+      try {
+        const d = await anilist(`query($ids:[Int]){Page(perPage:50){media(id_in:$ids,type:${type}){${fields}}}}`, { ids });
+        d.Page.media.forEach((m) => apply(`${source}:${m.id}`, read(m)));
+      } catch { failed += ids.length; }
+    }
   }
   // O TVmaze aceita cerca de 20 pedidos a cada 10 segundos.
-  for (const { id } of due.filter((i) => !i.id.startsWith('anilist:'))) {
+  for (const { id } of due.filter((i) => !i.id.startsWith('anilist'))) {
     try { apply(id, await fetchProgress(id)); } catch { failed++; }
     await new Promise((r) => setTimeout(r, id.startsWith('tvmaze:') ? 600 : 100));
   }
@@ -723,6 +836,9 @@ const search = {
     const d = await anilist(`query($q:String){Page(perPage:12){media(search:$q,type:ANIME,isAdult:false){${ANIME_FIELDS}}}}`, { q });
     return d.Page.media.map(animeResult);
   },
+  manga: (q) => searchManga(q, 'manga'),
+  manhwa: (q) => searchManga(q, 'manhwa'),
+  livro: searchBooks,
 };
 
 /* ---------- Tela principal ---------- */
@@ -753,15 +869,18 @@ function posterLink(i) {
 function mainAction(i) {
   const act = (label, run, primary = true) =>
     el('button', { type: 'button', className: primary ? 'primary' : '', textContent: label, onclick: run, 'data-act': i.id });
-  if (hasNew(i)) return act('Voltá a vê', () => setStatus(i.id, 'watching'));
-  if (i.status === 'done') return act('Vê de novo', () => watchAgain(i.id), false);
-  if (i.status === 'paused') return act('Voltá a vê', () => setStatus(i.id, 'watching'));
+  const go = isReading(i) ? 'lê' : 'vê';
+  if (hasNew(i)) return act(`Voltá a ${go}`, () => setStatus(i.id, 'watching'));
+  if (i.status === 'done') return act(isReading(i) ? 'Lê de novo' : 'Vê de novo', () => watchAgain(i.id), false);
+  if (i.status === 'paused') return act(`Voltá a ${go}`, () => setStatus(i.id, 'watching'));
   if (i.status === 'dropped') return act('Dá outra chance', () => setStatus(i.id, 'watching'), false);
-  if (i.status === 'want') return act('Começá a vê', () => setStatus(i.id, 'watching'));
+  if (i.status === 'want') return act(`Começá a ${go}`, () => setStatus(i.id, 'watching'));
   if (i.single) return act('Já vi tudo', () => setStatus(i.id, 'done'));
+  // Página não se marca de uma em uma.
+  if (i.type === 'livro') return act('Marcar página', () => { openTitle(i.id); $('episodes').querySelector('[name=readEp]')?.select(); });
   const b = act(busy.has(i.id) ? 'Conferino…' : 'Mais um cadim', () => advance(i.id));
   b.disabled = busy.has(i.id);
-  b.title = 'Marca mais um episódio';
+  b.title = `Marca mais um ${unitOf(i).one}`;
   return b;
 }
 
@@ -771,18 +890,18 @@ function card(i) {
   const left = pending(i);
   const upcoming = i.next && i.next.t > Date.now() && ['watching', 'want', 'done'].includes(i.status);
   const extra = i.status === 'watching' && left
-    ? (left === 1 ? 'Falta 1 pra ficar em dia' : `Faltam ${left} pra ficar em dia`)
+    ? isReading(i) ? `${left === 1 ? 'Falta' : 'Faltam'} ${amount(i, left)}` : (left === 1 ? 'Falta 1 pra ficar em dia' : `Faltam ${left} pra ficar em dia`)
     : upcoming ? `Próximo: ${whenText(i.next)}` : '';
   return el('article', { className: 'card' },
     posterLink(i),
     el('div', { className: 'body' },
       el('h3', {}, titleButton(i)),
-      el('p', { className: 'meta', textContent: [TYPES[i.type], i.year, i.where].filter(Boolean).join(', ') }),
-      hasNew(i) ? el('p', { className: 'badge', textContent: left === 1 ? 'Saiu episódio novo' : `Saíram ${left} episódios` }) : null,
+      el('p', { className: 'meta', textContent: [TYPES[i.type], i.year, i.type === 'livro' ? i.author : '', i.where].filter(Boolean).join(', ') }),
+      hasNew(i) ? el('p', { className: 'badge', textContent: isReading(i) ? `${left === 1 ? 'Falta' : 'Faltam'} ${amount(i, left)}` : left === 1 ? 'Saiu episódio novo' : `Saíram ${left} episódios` }) : null,
       text ? el('p', { className: 'progress-text', textContent: text }) : null,
-      t && i.ep ? el('progress', { max: t.total, value: t.seen, 'aria-label': `${t.seen} de ${t.total} episódios` }) : null,
+      t && i.ep ? el('progress', { max: t.total, value: t.seen, 'aria-label': `${t.seen} de ${amount(i, t.total)}` }) : null,
       extra ? el('p', { className: 'meta', textContent: extra }) : null,
-      i.rewatches ? el('p', { className: 'meta', textContent: `Já tinha visto ${i.rewatches} ${i.rewatches > 1 ? 'vezes' : 'vez'}` }) : null,
+      i.rewatches ? el('p', { className: 'meta', textContent: `Já tinha ${isReading(i) ? 'lido' : 'visto'} ${i.rewatches} ${i.rewatches > 1 ? 'vezes' : 'vez'}` }) : null,
       i.rating ? el('p', { className: 'meta', textContent: `Nota ${i.rating}: ${RATINGS[i.rating]}` }) : null,
       el('div', { className: 'actions' },
         mainAction(i),
@@ -806,7 +925,7 @@ function whenText({ t }) {
   return d <= 0 ? 'hoje' : d === 1 ? 'amanhã' : d < 30 ? `daqui ${d} dias` : shortDay(t);
 }
 
-const epText = (i, s, e) => (i.type === 'anime' ? `Ep. ${e}` : `Temp. ${s}, ep. ${e}`);
+const epText = (i, s, e) => (isReading(i) ? `${unitOf(i).short} ${e}` : i.type === 'anime' ? `Ep. ${e}` : `Temp. ${s}, ep. ${e}`);
 
 const line = (i, detail, side) => el('article', { className: 'line' },
   posterLink(i),
@@ -840,7 +959,7 @@ function soonView() {
 
 function diaryView() {
   const all = items.flatMap((i) => i.history.map((h) => ({ i, h }))).sort((a, b) => b.h.t - a.h.t);
-  if (!all.length) return [head('Diário'), emptyBox('Seu diário tá em branco.', 'Cada episódio que cê marcar daqui pra frente fica anotado aqui com a data.')];
+  if (!all.length) return [head('Diário'), emptyBox('Seu diário tá em branco.', 'Cada episódio, capítulo ou página que cê marcar daqui pra frente fica anotado aqui com a data.')];
   const days = new Map();
   for (const x of all.slice(0, 200)) {
     const key = dayStart(x.h.t);
@@ -860,29 +979,36 @@ function statsView() {
     const full = i.single ? 1 : totals(i)?.total ?? 0;
     return { i, n: seenCount(i) + i.rewatches * full };
   }).filter((x) => x.n > 0);
-  if (!seen.length) return [head('Seus números'), emptyBox('Ainda num tem conta pra fazer.', 'Marque uns episódios e volte aqui.')];
+  if (!seen.length) return [head('Seus números'), emptyBox('Ainda num tem conta pra fazer.', 'Marque uns episódios ou capítulos e volte aqui.')];
+  // Leitura tem conta própria: página não é episódio nem tempo de tela.
+  const read = seen.filter(({ i }) => isReading(i));
+  const readSum = (book) => read.filter(({ i }) => (i.type === 'livro') === book).reduce((sum, x) => sum + x.n, 0);
+  const watched = seen.filter(({ i }) => !isReading(i));
   const minutes = seen.reduce((sum, { i, n }) => sum + n * (i.runtime || 0), 0);
-  const noTime = seen.filter(({ i }) => !i.runtime).length;
-  const episodes = seen.filter(({ i }) => !i.single).reduce((sum, x) => sum + x.n, 0);
+  const noTime = watched.filter(({ i }) => !i.runtime).length;
+  const episodes = watched.filter(({ i }) => !i.single).reduce((sum, x) => sum + x.n, 0);
   const films = seen.filter(({ i }) => i.single).reduce((sum, x) => sum + x.n, 0);
   const rated = items.filter((i) => i.rating);
   const month = new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime();
-  const thisMonth = items.reduce((sum, i) => sum + i.history.filter((h) => h.t >= month && h.e !== null).length, 0);
+  const thisMonth = items.filter((i) => !isReading(i)).reduce((sum, i) => sum + i.history.filter((h) => h.t >= month && h.e !== null).length, 0);
   const tile = (value, label) => el('div', { className: 'tile' }, el('strong', { textContent: value }), el('span', { textContent: label }));
 
   const count = new Map();
-  for (const { i } of seen) for (const g of new Set(i.genres.map(genreName))) count.set(g, (count.get(g) || 0) + 1);
+  for (const { i } of watched) for (const g of new Set(i.genres.map(genreName))) count.set(g, (count.get(g) || 0) + 1);
   const top = [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'pt-BR')).slice(0, 6);
   const hours = minutes / 60;
 
   return [head('Seus números'),
-    el('div', { className: 'tiles' },
+    el('div', { className: 'tiles' }, ...[
+      ...(watched.length ? [
       tile(hours >= 48 ? `${num(hours / 24, 1)} dias` : `${num(hours, 1)} h`, 'de tela, no total'),
       tile(num(episodes), 'episódios vistos'),
       tile(num(films), 'filmes vistos'),
+      tile(num(thisMonth), 'episódios marcados neste mês')] : []),
+      readSum(false) ? tile(num(readSum(false)), 'capítulos lidos') : null,
+      readSum(true) ? tile(num(readSum(true)), 'páginas de livro lidas') : null,
       tile(num(items.filter((i) => i.status === 'done').length), 'títulos em “Cabô”'),
-      tile(num(thisMonth), 'episódios marcados neste mês'),
-      rated.length ? tile(num(rated.reduce((s, i) => s + i.rating, 0) / rated.length, 1), 'nota média, de 1 a 5') : null),
+      rated.length ? tile(num(rated.reduce((s, i) => s + i.rating, 0) / rated.length, 1), 'nota média, de 1 a 5') : null].filter(Boolean)),
     noTime ? el('p', { className: 'hint', textContent: `O tempo de tela não inclui ${noTime} título${noTime > 1 ? 's' : ''} sem duração no catálogo, como os filmes.` }) : null,
     top.length ? group('Gêneros que cê mais vê, por título', [el('ul', { className: 'bars' }, ...top.map(([g, n]) => {
       const bar = el('i');
@@ -908,19 +1034,33 @@ function render() {
   if (focused) [...root.querySelectorAll('[data-act]')].find((b) => b.dataset.act === focused)?.focus({ preventScroll: true });
 }
 
-const allTags = () => [...new Set(items.flatMap((i) => i.tags))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+const allTags = (list = items) => [...new Set(list.flatMap((i) => i.tags))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+
+function setArea(key) {
+  area = key;
+  remember('uaitch.area', key);
+}
 
 function renderLists() {
+  const names = area === 'read' ? READ_STATUS : STATUS;
+  const mine = items.filter((i) => areaOf(i) === area);
+  $('areas').replaceChildren(...Object.entries(AREAS).map(([key, a]) =>
+    el('button', { type: 'button', textContent: a.label, 'aria-pressed': String(key === area), 'data-act': `area:${key}`, onclick: () => { setArea(key); render(); } })));
+  $('printBtn').hidden = area === 'read';
+  if ($('filterType').dataset.area !== area) {
+    $('filterType').dataset.area = area;
+    $('filterType').replaceChildren(el('option', { value: '', textContent: 'Tudo' }), ...Object.entries(AREAS[area].types).map(([value, label]) => el('option', { value, textContent: label })));
+  }
 
-  const tags = allTags();
+  const tags = allTags(mine);
   const tag = tags.includes($('filterTag').value) ? $('filterTag').value : '';
   $('filterTag').hidden = !tags.length;
   $('filterTag').replaceChildren(el('option', { value: '', textContent: 'Todas as listas' }), ...tags.map((t) => el('option', { value: t, textContent: t })));
   $('filterTag').value = tag;
-  const tagged = tag ? items.filter((i) => i.tags.includes(tag)) : items;
+  const tagged = tag ? mine.filter((i) => i.tags.includes(tag)) : mine;
   $('backupHint').hidden = !needsBackup();
 
-  $('tabs').replaceChildren(...Object.entries(STATUS).map(([key, s]) =>
+  $('tabs').replaceChildren(...Object.entries(names).map(([key, s]) =>
     el('button', { type: 'button', 'aria-pressed': String(key === tab), onclick: () => { tab = key; render(); $('tabs').querySelector('[aria-pressed=true]').focus(); } },
       s.label, el('span', { textContent: tagged.filter((i) => i.status === key).length }))));
 
@@ -940,12 +1080,12 @@ function renderLists() {
   } else if (inTab.length || tag) {
     $('list').replaceChildren(el('div', { className: 'empty' },
       el('h2', { textContent: 'Num achei esse trem não.' }),
-      el('p', { textContent: `Nada em “${STATUS[tab].label}” bate com o filtro.` }),
+      el('p', { textContent: `Nada em “${names[tab].label}” bate com o filtro.` }),
       el('button', { type: 'button', textContent: 'Limpar filtro', onclick: () => { $('filterText').value = ''; $('filterType').value = ''; $('filterTag').value = ''; render(); } })));
   } else {
     $('list').replaceChildren(el('div', { className: 'empty' },
-      el('h2', { textContent: STATUS[tab].empty }),
-      el('p', { textContent: STATUS[tab].tip }),
+      el('h2', { textContent: names[tab].empty }),
+      el('p', { textContent: names[tab].tip }),
       tab === 'watching' || tab === 'want' ? el('button', { type: 'button', className: 'primary', textContent: 'Procurar título', onclick: openAdd }) : null));
   }
 }
@@ -1030,7 +1170,7 @@ function statusButtons(i, draft) {
   return el('div', { className: 'status-row', role: 'group', 'aria-label': draft ? 'Pôr na lista' : 'Lista' }, ...keys.map((key) => {
     const on = !draft && i.status === key;
     return el('button', {
-      type: 'button', textContent: STATUS[key].label, 'aria-pressed': String(on), disabled: busy.has(i.id), 'data-act': `status:${key}`,
+      type: 'button', textContent: statusOf(i, key).label, 'aria-pressed': String(on), disabled: busy.has(i.id), 'data-act': `status:${key}`,
       onclick: () => { if (draft) { addItem(titleDraft.result, key); render(); } else if (!on) setStatus(i.id, key); },
     });
   }));
@@ -1047,31 +1187,71 @@ function renderTitle() {
   const i = mine || (draft && titleDraft.item);
   if (!i) return $('titleDialog').close();
   const t = i.single ? null : totals(i);
-  const text = !draft ? progressText(i) : t ? `${i.seasons.length > 1 ? `${i.seasons.length} temporadas, ` : ''}${t.total} episódio${t.total > 1 ? 's' : ''}` : '';
+  const text = !draft ? progressText(i) : t ? `${i.seasons.length > 1 ? `${i.seasons.length} temporadas, ` : ''}${amount(i, t.total)}` : '';
   const about = aboutOf(i);
   $('titleName').textContent = i.title;
   $('titleBody').replaceChildren(...[
     el('div', { className: 'sheet' }, poster(i), el('div', { className: 'body' },
       el('p', { className: 'meta', textContent: [TYPES[i.type], i.year].filter(Boolean).join(', ') }),
+      i.author ? el('p', { className: 'meta', textContent: i.author }) : null,
+      isReading(i) && (t || i.volumes) ? el('p', { className: 'meta', textContent: [t ? amount(i, t.total) : '', i.volumes ? `${i.volumes} volume${i.volumes > 1 ? 's' : ''}` : ''].filter(Boolean).join(', ') }) : null,
+      isReading(i) && isCatalog(i) ? el('p', { className: 'meta', textContent: i.ended ? 'Obra terminada' : 'Ainda saino capítulo' }) : null,
       i.runtime ? el('p', { className: 'meta', textContent: i.single ? duration(i.runtime) : `Uns ${duration(i.runtime)} por episódio` }) : null,
       i.genres.length ? el('p', { className: 'meta', textContent: i.genres.map(genreName).join(', ') }) : null,
-      i.where ? el('p', { className: 'meta', textContent: `Onde assistir: ${i.where}` }) : null,
+      i.where ? el('p', { className: 'meta', textContent: `${isReading(i) ? 'Onde lê' : 'Onde assistir'}: ${i.where}` }) : null,
       i.tags.length ? el('p', { className: 'meta', textContent: `Nas listas: ${i.tags.join(', ')}` }) : null,
       i.rating ? el('p', { className: 'meta', textContent: `Nota ${i.rating}: ${RATINGS[i.rating]}` }) : null)),
     statusButtons(i, draft),
-    text ? el('p', { className: 'progress-text', textContent: text }) : null,
-    t && !draft && i.status !== 'done' ? el('progress', { max: t.total, value: t.seen, 'aria-label': `${t.seen} de ${t.total} episódios` }) : null,
+    text && !(draft && isReading(i)) ? el('p', { className: 'progress-text', textContent: text }) : null,
+    t && !draft && i.status !== 'done' ? el('progress', { max: t.total, value: t.seen, 'aria-label': `${t.seen} de ${amount(i, t.total)}` }) : null,
     i.next && i.next.t > Date.now() ? el('p', { className: 'meta', textContent: `Próximo: ${epText(i, i.next.s, i.next.e)}, ${whenText(i.next)}` }) : null,
     draft ? null : el('div', { className: 'actions' },
-      (i.status === 'watching' && !i.single) || i.status === 'done' ? mainAction(i) : null,
+      (i.status === 'watching' && !i.single && i.type !== 'livro') || i.status === 'done' ? mainAction(i) : null,
       el('button', { type: 'button', textContent: 'Editar', onclick: () => { $('titleDialog').close(); openEdit(i.id); } })),
-    el('section', {}, el('h3', { textContent: 'Sinopse' }),
+    el('section', { id: 'synopsisBox' }, el('h3', { textContent: 'Sinopse' }),
       about.text ? el('p', { className: 'synopsis', lang: about.lang, textContent: about.text }) : el('p', { className: 'hint', role: 'status', textContent: about.status }),
       translateHint(about)),
     i.notes ? el('p', { className: 'meta', textContent: `Sua anotação: ${i.notes}` }) : null,
   ].filter(Boolean));
+  // Na leitura, marcar a página vem antes da sinopse, que pode ser comprida.
+  $('titleAfter').replaceChildren(...(isReading(i) && !draft ? [$('synopsisBox')] : []));
   if (draft) $('episodes').replaceChildren();
+  else if (isReading(i)) renderReading(i);
   else renderEpisodes(i);
+}
+
+const numberInput = (name, value, props = {}) => el('input', { type: 'number', name, step: '1', inputMode: 'numeric', value: value === null ? '' : String(value), ...props });
+
+function renderReading(i) {
+  const box = $('episodes');
+  const total = i.seasons[0].count;
+  // Se nada mudou no título, deixa quieto: a pessoa pode estar digitando.
+  const now = [i.id, i.ep, total, i.status].join('|');
+  if (box.dataset.reading === now && box.querySelector('[name=readEp]')) return;
+  box.dataset.reading = now;
+  const book = i.type === 'livro';
+  // O total do catálogo de mangá é certo; o do livro e o do posto na mão, não.
+  const fixed = isCatalog(i);
+  const ep = numberInput('readEp', i.ep, { min: '0', max: String(fixed && total !== null ? total : MAX_COUNT), required: true });
+  const all = fixed ? null : numberInput('readTotal', total, { min: '1', max: String(MAX_COUNT), placeholder: 'Se souber' });
+  const mark = () => {
+    if (![ep, all].every((x) => !x || x.reportValidity())) return;
+    if (all?.value && Number(ep.value) > Number(all.value)) {
+      note.textContent = `Só tem ${amount(i, Number(all.value))}. Confira os números.`;
+      return;
+    }
+    markRead(i.id, Number(ep.value), all ? int(all.value, 1, null) : undefined);
+  };
+  for (const x of [ep, all]) if (x) x.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); mark(); } };
+  const note = el('p', { className: 'hint', role: 'status', textContent: book ? 'O total muda de edição pra edição. Se o seu livro for diferente, é só trocar.'
+    : `Os capítulos antes desse já ficam como lidos.${fixed && total === null ? ' O catálogo num informa quantos já saíram.' : ''}` });
+  box.replaceChildren(
+    el('h3', { textContent: 'Até onde cê leu' }),
+    el('div', { className: 'reading' },
+      el('label', { className: 'field' }, book ? 'Parei na página' : 'Último capítulo lido', ep),
+      all ? el('label', { className: 'field' }, book ? 'Total de páginas' : 'Total de capítulos', all) : null,
+      el('button', { type: 'button', className: 'primary', textContent: 'Marcar', onclick: mark, 'data-act': 'mark' })),
+    note);
 }
 
 function rateSelect(i, key, label) {
@@ -1154,6 +1334,8 @@ let searchTimer;
 const addType = () => document.querySelector('[name=addType]:checked').value;
 
 function openAdd() {
+  // Abre já no tipo da área em que a pessoa está.
+  if (areaOf(addType()) !== area) document.querySelector(`[name=addType][value=${area === 'read' ? 'manga' : 'serie'}]`).checked = true;
   $('query').value = '';
   runSearch();
   $('addDialog').showModal();
@@ -1173,10 +1355,12 @@ async function runSearch() {
   const type = addType();
   found = [];
   renderResults();
+  $('addTitle').textContent = isReading(type) ? 'O que cê quer lê?' : 'O que cê quer vê?';
+  $('tmdbHint').hidden = Boolean(tmdbKey) || isReading(type);
   $('manualAdd').hidden = !q;
   $('manualAdd').textContent = `Num achou? Pôr “${q}” na mão`;
   if (q.length < 2) {
-    $('searchStatus').textContent = type === 'filme' || (tmdbKey && type === 'serie') ? `Digite o nome ${type === 'filme' ? 'do filme' : 'da série'}.` : 'Digite o nome. Se num achar em português, tente o título original.';
+    $('searchStatus').textContent = type === 'livro' ? 'Digite o nome do livro. Se quiser, ponha o autor junto.' : type === 'filme' || (tmdbKey && type === 'serie') ? `Digite o nome ${type === 'filme' ? 'do filme' : 'da série'}.` : 'Digite o nome. Se num achar em português, tente o título original.';
     return;
   }
   $('searchStatus').textContent = 'Procurano…';
@@ -1205,7 +1389,7 @@ function renderResults() {
   $('results').replaceChildren(...found.map((r) => {
     const have = find(r.id) || (r.id.startsWith('tmdb-') && items.find((i) => i.type === r.type && i.year === r.year && fold(i.title) === fold(r.title)));
     const add = (status) => el('button', {
-      type: 'button', textContent: STATUS[status].label, 'aria-label': `Pôr ${r.title} em ${STATUS[status].label}`,
+      type: 'button', textContent: statusOf(r, status).label, 'aria-label': `Pôr ${r.title} em ${statusOf(r, status).label}`,
       disabled: busy.has(r.id), onclick: () => addItem(r, status),
     });
     return el('article', { className: 'result' },
@@ -1213,9 +1397,10 @@ function renderResults() {
       el('div', { className: 'body' },
         el('h3', {}, resultTitle(r, have)),
         el('p', { className: 'meta', textContent: [r.single && r.type === 'anime' ? 'Filme de anime' : TYPES[r.type], r.year].filter(Boolean).join(', ') }),
+        isReading(r) ? el('p', { className: 'meta', textContent: [r.author, r.seasons?.[0].count ? amount(r, r.seasons[0].count) : ''].filter(Boolean).join(', ') }) : null,
         readyAbout(r) ? el('p', { className: 'about', textContent: r.about }) : null,
         have
-          ? el('p', { className: 'progress-text', textContent: `Já tá em “${STATUS[have.status].label}”` })
+          ? el('p', { className: 'progress-text', textContent: `Já tá em “${statusOf(have, have.status).label}”` })
           : el('div', { className: 'actions' }, add('want'), add('watching'), add('done'))));
   }));
 }
@@ -1239,20 +1424,21 @@ async function addItem(result, status) {
   delete deleted[item.id];
   items.push(item);
   tab = status;
+  setArea(areaOf(item));
   view = 'lists';
-  commit(failed ? `${item.title} entrou, mas faltou parte dos dados` : `${item.title} foi pra “${STATUS[status].label}”`, before);
+  commit(failed ? `${item.title} entrou, mas faltou parte dos dados` : `${item.title} foi pra “${statusOf(item, status).label}”`, before);
   renderResults();
 }
 
 /* ---------- Editar ---------- */
 
 const form = $('editForm');
-$('editStatus').append(...Object.entries(STATUS).map(([value, s]) => el('option', { value, textContent: s.label })));
 $('ratings').append(...RATINGS.map((text, n) =>
   el('label', {}, el('input', { type: 'radio', name: 'rating', value: String(n), 'aria-label': n ? `${n}, ${text}` : 'Sem nota' }), el('span', { textContent: n || '–' }))));
 
 const showRating = () => { $('ratingText').textContent = RATINGS[form.rating.value] || 'Sem nota'; };
-const isCatalog = (i) => /^(tvmaze|anilist|tmdb-tv|tmdb-movie):/.test(i.id);
+// Catálogos que mandam no total de episódios. O de livros fica de fora: lá a pessoa corrige.
+const isCatalog = (i) => /^(tvmaze|anilist|anilist-manga|tmdb-tv|tmdb-movie):/.test(i.id);
 
 const eps = (n) => `${n} episódio${n === 1 ? '' : 's'}`;
 const seasonName = (n) => (n === 0 ? 'Especiais' : `Temporada ${n}`);
@@ -1269,7 +1455,7 @@ function showEpisodePicker(i, season, value) {
     return;
   }
   const last = Math.max(count, value);
-  const option = (e) => el('option', { value: String(e), textContent: e === count ? `Ep. ${e} (o último${i.ended ? '' : ' até agora'})` : `Ep. ${e}` });
+  const option = (e) => el('option', { value: String(e), textContent: e === count ? `${unitOf(i).short} ${e} (o último${i.ended ? '' : ' até agora'})` : `${unitOf(i).short} ${e}` });
   const range = (from, to) => Array.from({ length: to - from + 1 }, (_, k) => option(from + k));
   const groups = [];
   if (last <= 60) groups.push(...range(1, last));
@@ -1306,7 +1492,12 @@ function showSeasonPicker(i) {
 // Como o título fica se salvar o que está escolhido agora.
 function pickedProgress() {
   const i = find(editingId);
-  if (!i || i.single || !isCatalog(i) || !form.season.value || !form.ep.value) return null;
+  if (!i || i.single || !form.ep.value) return null;
+  if (isReading(i)) {
+    const count = isCatalog(i) ? i.seasons[0].count : int(form.total.value, 1, null);
+    return { ...i, ended: i.type === 'livro' || (isCatalog(i) ? i.ended : count !== null), seasons: [{ n: i.season, count }], ep: Number(form.ep.value) };
+  }
+  if (!isCatalog(i) || !form.season.value) return null;
   return { ...i, season: Number(form.season.value), ep: Number(form.ep.value) };
 }
 
@@ -1315,6 +1506,11 @@ function showProgressHint() {
   $('progressHint').hidden = !x;
   if (!x) return;
   const t = totals(x);
+  if (isReading(x)) {
+    const u = unitOf(x);
+    $('progressHint').textContent = `${t ? `No total: ${amount(x, t.total)}. ` : ''}${x.ep ? `Vai ficar como lid${u.the}: até ${u.the} ${u.one} ${x.ep}${t ? ` (${t.seen} de ${t.total})` : ''}.` : 'Nada marcado como lido.'}`;
+    return;
+  }
   const many = x.seasons.filter((s) => s.count !== 0);
   const size = [many.length > 1 ? `${many.length} temporadas` : '', t ? eps(t.total) : ''].filter(Boolean).join(', ');
   const before = many.filter((s) => s.n < x.season);
@@ -1339,6 +1535,10 @@ function progressPicked() {
 // “Cabô” quer dizer tudo visto: os campos acompanham.
 function statusPicked() {
   const i = find(editingId);
+  if (i && isReading(i) && !isCatalog(i)) {
+    if (form.status.value === 'done' && form.total.value) form.ep.value = form.total.value;
+    return showProgressHint();
+  }
   const last = i?.seasons.findLast((s) => s.count);
   if (form.status.value !== 'done' || !last || i.single || !isCatalog(i)) return;
   form.season.value = String(last.n);
@@ -1353,14 +1553,21 @@ function openEdit(id) {
   $('editTitle').textContent = i.title;
   $('editAbout').textContent = readyAbout(i);
   $('editAbout').hidden = !readyAbout(i);
+  $('editStatus').replaceChildren(...Object.keys(STATUS).map((value) => el('option', { value, textContent: statusOf(i, value).label })));
   form.status.value = i.status;
+  const book = i.type === 'livro';
+  $('epLabel').textContent = book ? 'Parei na página' : isReading(i) ? 'Último capítulo lido' : 'Último episódio visto';
+  $('totalLabel').textContent = book ? 'Total de páginas' : isReading(i) ? 'Total de capítulos' : 'Episódios na temporada';
+  $('whereLabel').textContent = isReading(i) ? 'Onde lê' : 'Onde assistir';
+  form.where.placeholder = isReading(i) ? 'Estante, Kindle, biblioteca…' : 'Netflix, TV, DVD do primo…';
   $('editNumbers').hidden = i.single;
   $('editNumbers').classList.toggle('picks', isCatalog(i));
   showSeasonPicker(i);
   showEpisodePicker(i, i.season, i.ep);
-  $('seasonField').hidden = i.type === 'anime' && isCatalog(i);
+  $('seasonField').hidden = isReading(i) || (i.type === 'anime' && isCatalog(i));
   $('totalField').hidden = isCatalog(i);
   form.total.value = currentSeason(i)?.count ?? '';
+  form.total.oninput = isReading(i) ? progressPicked : null;
   $('editNumbers').querySelectorAll('input, select').forEach((n) => { n.disabled = i.single; });
   form.rating.value = String(i.rating);
   form.notes.value = i.notes;
@@ -1388,7 +1595,7 @@ form.addEventListener('submit', (e) => {
       else i.seasons.push({ n: i.season, count });
       i.seasons.sort((a, b) => a.n - b.n);
       if (count !== null) i.ep = Math.min(i.ep, count);
-      i.ended = i.type === 'anime' && count !== null;
+      i.ended = i.type === 'livro' || ((i.type === 'anime' || isReading(i)) && count !== null);
     }
   }
   i.rating = Number(form.rating.value);
@@ -1566,7 +1773,7 @@ $('manualAdd').onclick = () => {
   const type = addType();
   const id = `manual:${crypto.randomUUID()}`;
   $('addDialog').close();
-  addItem({ id, type, title, ended: type === 'filme' }, 'want');
+  addItem({ id, type, title, ended: type === 'filme' || type === 'livro' }, 'want');
   if (type !== 'filme') openEdit(id);
 };
 form.status.onchange = statusPicked;

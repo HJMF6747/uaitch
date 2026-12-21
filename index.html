@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <!-- Só roda código do próprio app e só conversa com estes endereços. Catálogo novo precisa entrar aqui. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://static.tvmaze.com https://*.anilist.co https://image.tmdb.org https://www.themoviedb.org https://*.wikimedia.org; connect-src 'self' https://api.tvmaze.com https://graphql.anilist.co https://api.themoviedb.org https://*.wikipedia.org https://www.wikidata.org https://api.github.com https://gist.githubusercontent.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://static.tvmaze.com https://*.anilist.co https://image.tmdb.org https://www.themoviedb.org https://*.wikimedia.org https://covers.openlibrary.org https://archive.org https://*.us.archive.org; connect-src 'self' https://api.tvmaze.com https://graphql.anilist.co https://api.themoviedb.org https://*.wikipedia.org https://www.wikidata.org https://openlibrary.org https://api.github.com https://gist.githubusercontent.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="description" content="Uaitch: acompanhe as séries, filmes e animes que cê tá veno.">
+<meta name="description" content="Uaitch: acompanhe as séries, filmes, animes, mangás e livros que cê tá veno e leno.">
 <title>Uaitch</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23fff'/%3E%3Cpath d='M9 6l17 10L9 26z' fill='%23c8202f'/%3E%3C/svg%3E">
 <link rel="manifest" href="manifest.webmanifest">
@@ -30,15 +30,13 @@
 
 <main>
 <div id="listView">
+  <nav class="views areas" id="areas" aria-label="Vê ou lê"></nav>
   <nav class="tabs" id="tabs" aria-label="Listas"></nav>
   <button type="button" id="printBtn" class="wide">Achar pelo print</button>
   <div class="tools">
     <input type="search" id="filterText" placeholder="Procurar nas suas listas" aria-label="Procurar nas suas listas">
     <select id="filterType" aria-label="Tipo">
       <option value="">Tudo</option>
-      <option value="serie">Séries</option>
-      <option value="filme">Filmes</option>
-      <option value="anime">Animes</option>
     </select>
     <select id="filterTag" aria-label="Suas listas" hidden></select>
     <select id="sort" aria-label="Ordem">
@@ -70,7 +68,7 @@
     <input type="file" id="importFile" accept=".json,.zip,.csv,.xml,.gz" hidden>
   </div>
   <p id="iosHint" hidden>Pra instalar no iPhone: abra no Safari, toque em Compartilhar e depois em Adicionar à Tela de Início.</p>
-  <p class="credits">Dados de <a href="https://www.tvmaze.com" target="_blank" rel="noopener">TVmaze</a>, <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a> e <a href="https://pt.wikipedia.org" target="_blank" rel="noopener">Wikipédia</a>.</p>
+  <p class="credits">Dados de <a href="https://www.tvmaze.com" target="_blank" rel="noopener">TVmaze</a>, <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>, <a href="https://openlibrary.org" target="_blank" rel="noopener">Open Library</a> e <a href="https://pt.wikipedia.org" target="_blank" rel="noopener">Wikipédia</a>.</p>
   <div class="credits" id="tmdbCredits" hidden>
     <img src="https://www.themoviedb.org/assets/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg" alt="TMDB" height="12" loading="lazy">
     <p lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
@@ -83,10 +81,13 @@
     <h2 id="addTitle">O que cê quer vê?</h2>
     <button type="button" class="close" data-close aria-label="Fechar">✕</button>
   </div>
-  <div class="segments" role="radiogroup" aria-label="Tipo do título">
+  <div class="segments kinds" role="radiogroup" aria-label="Tipo do título">
     <label><input type="radio" name="addType" value="serie" checked><span>Série</span></label>
     <label><input type="radio" name="addType" value="filme"><span>Filme</span></label>
     <label><input type="radio" name="addType" value="anime"><span>Anime</span></label>
+    <label><input type="radio" name="addType" value="manga"><span>Mangá</span></label>
+    <label><input type="radio" name="addType" value="manhwa"><span>Manhwa</span></label>
+    <label><input type="radio" name="addType" value="livro"><span>Livro</span></label>
   </div>
   <input type="search" id="query" placeholder="Nome do título" aria-label="Nome do título" autocomplete="off">
   <p id="searchStatus" class="hint" role="status"></p>
@@ -178,6 +179,7 @@
   </div>
   <div id="titleBody"></div>
   <div id="episodes"></div>
+  <div id="titleAfter"></div>
 </dialog>
 
 <dialog id="editDialog" aria-labelledby="editTitle">
@@ -190,11 +192,11 @@
     <label class="field">Lista <select name="status" id="editStatus"></select></label>
     <div class="numbers" id="editNumbers">
       <label class="field" id="seasonField">Temporada <input type="number" name="season" min="1" step="1" required></label>
-      <label class="field" id="epField">Último episódio visto <input type="number" name="ep" min="0" step="1" required></label>
-      <label class="field" id="totalField">Episódios na temporada <input type="number" name="total" min="1" step="1" placeholder="Se souber"></label>
+      <label class="field" id="epField"><span id="epLabel">Último episódio visto</span> <input type="number" name="ep" min="0" step="1" required></label>
+      <label class="field" id="totalField"><span id="totalLabel">Episódios na temporada</span> <input type="number" name="total" min="1" step="1" placeholder="Se souber"></label>
     </div>
     <p class="hint" id="progressHint" role="status"></p>
-    <label class="field">Onde assistir <input type="text" name="where" maxlength="80" placeholder="Netflix, TV, DVD do primo…"></label>
+    <label class="field"><span id="whereLabel">Onde assistir</span> <input type="text" name="where" maxlength="80" placeholder="Netflix, TV, DVD do primo…"></label>
     <fieldset>
       <legend>Nota</legend>
       <div class="segments" id="ratings"></div>
