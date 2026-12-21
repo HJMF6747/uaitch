@@ -1254,12 +1254,96 @@ $('ratings').append(...RATINGS.map((text, n) =>
 const showRating = () => { $('ratingText').textContent = RATINGS[form.rating.value] || 'Sem nota'; };
 const isCatalog = (i) => /^(tvmaze|anilist|tmdb-tv|tmdb-movie):/.test(i.id);
 
-function limitEpisode() {
+const eps = (n) => `${n} episódio${n === 1 ? '' : 's'}`;
+const seasonName = (n) => (n === 0 ? 'Especiais' : `Temporada ${n}`);
+
+function setControl(field, control) {
+  $(field).querySelector('input, select').replaceWith(control);
+}
+
+// Com o total conhecido a pessoa escolhe na lista; sem ele, digita o número.
+function showEpisodePicker(i, season, value) {
+  const count = isCatalog(i) ? i.seasons.find((s) => s.n === season)?.count ?? null : null;
+  if (count === null) {
+    setControl('epField', el('input', { type: 'number', name: 'ep', min: '0', step: '1', required: true, value: String(value), oninput: progressPicked }));
+    return;
+  }
+  const last = Math.max(count, value);
+  const option = (e) => el('option', { value: String(e), textContent: e === count ? `Ep. ${e} (o último${i.ended ? '' : ' até agora'})` : `Ep. ${e}` });
+  const range = (from, to) => Array.from({ length: to - from + 1 }, (_, k) => option(from + k));
+  const groups = [];
+  if (last <= 60) groups.push(...range(1, last));
+  else for (let from = 1; from <= last; from += 50) {
+    const to = Math.min(last, from + 49);
+    groups.push(el('optgroup', { label: `Do ${from} ao ${to}` }, ...range(from, to)));
+  }
+  const pick = el('select', { name: 'ep', required: true, onchange: progressPicked },
+    el('option', { value: '0', textContent: 'Nenhum ainda' }), ...groups);
+  pick.value = String(value);
+  setControl('epField', pick);
+}
+
+function showSeasonPicker(i) {
+  const pickSeason = () => {
+    const n = Number(form.season.value);
+    if (form.season.value !== '') showEpisodePicker(i, n, n === i.season ? i.ep : 0);
+    progressPicked();
+  };
+  if (!isCatalog(i)) {
+    // No título posto na mão, a pessoa é que sabe as temporadas.
+    setControl('seasonField', el('input', { type: 'number', name: 'season', min: String(Math.min(1, i.seasons[0].n)), max: String(MAX_SEASONS), step: '1', required: true, value: String(i.season) }));
+    return;
+  }
+  const known = i.seasons.some((s) => s.n === i.season) ? i.seasons : [...i.seasons, { n: i.season, count: null }].sort((a, b) => a.n - b.n);
+  const pick = el('select', { name: 'season', required: true, oninput: pickSeason }, ...known.map((s) => el('option', {
+    value: String(s.n), disabled: s.count === 0 && s.n !== i.season,
+    textContent: `${seasonName(s.n)}${s.count === null ? '' : s.count ? ` (${eps(s.count)})` : ' (num saiu ainda)'}`,
+  })));
+  pick.value = String(i.season);
+  setControl('seasonField', pick);
+}
+
+// Como o título fica se salvar o que está escolhido agora.
+function pickedProgress() {
   const i = find(editingId);
-  if (!i || !isCatalog(i)) { form.ep.removeAttribute('max'); return; }
-  const count = i.seasons.find((s) => s.n === Number(form.season.value))?.count;
-  if (count != null) form.ep.max = count;
-  else form.ep.removeAttribute('max');
+  if (!i || i.single || !isCatalog(i) || !form.season.value || !form.ep.value) return null;
+  return { ...i, season: Number(form.season.value), ep: Number(form.ep.value) };
+}
+
+function showProgressHint() {
+  const x = pickedProgress();
+  $('progressHint').hidden = !x;
+  if (!x) return;
+  const t = totals(x);
+  const many = x.seasons.filter((s) => s.count !== 0);
+  const size = [many.length > 1 ? `${many.length} temporadas` : '', t ? eps(t.total) : ''].filter(Boolean).join(', ');
+  const before = many.filter((s) => s.n < x.season);
+  const seen = [
+    before.length ? `${before.length > 1 ? `as ${before.length} temporadas anteriores inteiras` : `a ${seasonName(before[0].n).toLowerCase()} inteira`}` : '',
+    x.ep ? (x.ep === 1 ? 'o episódio 1' : `os episódios 1 a ${x.ep}`) + (many.length > 1 ? ` da ${seasonName(x.season).toLowerCase()}` : '') : '',
+  ].filter(Boolean).join(' e ');
+  $('progressHint').textContent = `${size ? `No total: ${size}. ` : ''}${seen ? `Vai ficar como visto: ${seen}${t ? ` (${t.seen} de ${t.total})` : ''}.` : 'Nada marcado como visto.'}`;
+}
+
+// Escolher até onde viu já ajeita a lista. “Dei um tempo” e “Larguei mão” ficam como estão.
+function progressPicked() {
+  showProgressHint();
+  const x = pickedProgress();
+  if (!x || ['paused', 'dropped'].includes(form.status.value)) return;
+  const i = find(editingId);
+  const started = x.ep > 0 || x.season !== x.seasons[0].n;
+  if (atEnd(x)) form.status.value = x.ended || i.status === 'done' ? 'done' : 'watching';
+  else form.status.value = started || i.status !== 'want' ? 'watching' : 'want';
+}
+
+// “Cabô” quer dizer tudo visto: os campos acompanham.
+function statusPicked() {
+  const i = find(editingId);
+  const last = i?.seasons.findLast((s) => s.count);
+  if (form.status.value !== 'done' || !last || i.single || !isCatalog(i)) return;
+  form.season.value = String(last.n);
+  showEpisodePicker(i, last.n, last.count);
+  showProgressHint();
 }
 
 function openEdit(id) {
@@ -1271,22 +1355,20 @@ function openEdit(id) {
   $('editAbout').hidden = !readyAbout(i);
   form.status.value = i.status;
   $('editNumbers').hidden = i.single;
-  $('editNumbers').querySelectorAll('input').forEach((n) => { n.disabled = i.single; });
+  $('editNumbers').classList.toggle('picks', isCatalog(i));
+  showSeasonPicker(i);
+  showEpisodePicker(i, i.season, i.ep);
   $('seasonField').hidden = i.type === 'anime' && isCatalog(i);
   $('totalField').hidden = isCatalog(i);
-  form.season.min = Math.min(1, i.seasons[0].n);
-  // No catálogo só existem as temporadas dele; na mão, a pessoa é que sabe.
-  form.season.max = isCatalog(i) ? Math.max(i.season, i.seasons.at(-1).n) : MAX_SEASONS;
-  form.season.value = i.season;
-  form.ep.value = i.ep;
   form.total.value = currentSeason(i)?.count ?? '';
+  $('editNumbers').querySelectorAll('input, select').forEach((n) => { n.disabled = i.single; });
   form.rating.value = String(i.rating);
   form.notes.value = i.notes;
   form.where.value = i.where;
   form.newTag.value = '';
   $('tagBoxes').replaceChildren(...allTags().map((t) => el('label', {}, el('input', { type: 'checkbox', name: 'tag', value: t, checked: i.tags.includes(t) }), t)));
   showRating();
-  limitEpisode();
+  showProgressHint();
   $('editDialog').showModal();
 }
 
@@ -1487,7 +1569,7 @@ $('manualAdd').onclick = () => {
   addItem({ id, type, title, ended: type === 'filme' }, 'want');
   if (type !== 'filme') openEdit(id);
 };
-form.season.oninput = limitEpisode;
+form.status.onchange = statusPicked;
 $('ratings').onchange = showRating;
 ['filterText', 'filterType', 'filterTag', 'sort'].forEach((id) => { $(id).oninput = render; });
 document.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => b.closest('dialog').close(); });

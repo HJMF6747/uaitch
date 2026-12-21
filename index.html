@@ -190,9 +190,10 @@
     <label class="field">Lista <select name="status" id="editStatus"></select></label>
     <div class="numbers" id="editNumbers">
       <label class="field" id="seasonField">Temporada <input type="number" name="season" min="1" step="1" required></label>
-      <label class="field">Último episódio visto <input type="number" name="ep" min="0" step="1" required></label>
+      <label class="field" id="epField">Último episódio visto <input type="number" name="ep" min="0" step="1" required></label>
       <label class="field" id="totalField">Episódios na temporada <input type="number" name="total" min="1" step="1" placeholder="Se souber"></label>
     </div>
+    <p class="hint" id="progressHint" role="status"></p>
     <label class="field">Onde assistir <input type="text" name="where" maxlength="80" placeholder="Netflix, TV, DVD do primo…"></label>
     <fieldset>
       <legend>Nota</legend>
