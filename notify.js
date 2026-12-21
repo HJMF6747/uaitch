@@ -6,7 +6,7 @@
 const NOTIFY_KEY = 'uaitch.avisos';
 const NOTIFY_CACHE = 'avisos-uaitch'; // o sw.js lê a mesma lista
 const canNotify = 'Notification' in window && 'serviceWorker' in navigator;
-const notifyOn = () => canNotify && Notification.permission === 'granted' && localStorage.getItem(NOTIFY_KEY) === '1';
+const notifyOn = () => canNotify && Notification.permission === 'granted' && recall(NOTIFY_KEY) === '1';
 const upcomingItems = () => items.filter((i) => i.next && i.next.t > Date.now() && ['watching', 'want', 'done'].includes(i.status));
 
 async function mirrorNotices() {
@@ -25,14 +25,14 @@ async function mirrorNotices() {
 
 async function toggleNotices() {
   if (notifyOn()) {
-    localStorage.setItem(NOTIFY_KEY, '0');
+    remember(NOTIFY_KEY, '0');
     mirrorNotices();
     render();
     return toast('Avisos desligados neste aparelho.');
   }
   if (!canNotify) return toast('Este navegador num tem aviso. Use “Pôr no calendário”.');
   if (await Notification.requestPermission() !== 'granted') return toast('Os avisos tão bloqueados. Libere nas permissões do navegador ou use “Pôr no calendário”.');
-  localStorage.setItem(NOTIFY_KEY, '1');
+  remember(NOTIFY_KEY, '1');
   mirrorNotices();
   let background = false;
   try {
@@ -47,7 +47,7 @@ async function toggleNotices() {
 
 /* ---------- Calendário ---------- */
 
-const icsText = (s) => s.replace(/[\\;,]/g, '\\$&').replace(/\r?\n/g, '\\n');
+const icsText = (s) => s.replace(/[\\;,]/g, '\\$&').replace(/\r\n?|\n/g, '\\n');
 const icsStamp = (t) => new Date(t).toISOString().replace(/[-:]|\.\d+/g, '');
 const icsDay = (t) => { const d = new Date(t); return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`; };
 

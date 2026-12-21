@@ -7,14 +7,14 @@
 
 const MAX_BYTES = 100 * 1024 * 1024;
 
-async function inflate(bytes, format) {
+async function inflate(bytes, format, max = MAX_BYTES) {
   const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format)).getReader();
   const chunks = [];
   let size = 0;
   for (let r = await reader.read(); !r.done; r = await reader.read()) {
     size += r.value.length;
     // Um arquivo pequeno pode virar gigante ao abrir e travar o celular.
-    if (size > MAX_BYTES) { reader.cancel(); throw new Error('grande'); }
+    if (size > max) { reader.cancel(); throw new Error('grande'); }
     chunks.push(r.value);
   }
   return new Uint8Array(await new Blob(chunks).arrayBuffer());
@@ -26,6 +26,7 @@ async function unzip(bytes) {
   while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end--;
   if (end < 0) throw new Error('zip');
   const files = [];
+  let room = MAX_BYTES; // vale para a soma de todos
   let at = view.getUint32(end + 16, true);
   for (let k = view.getUint16(end + 10, true); k > 0; k--) {
     if (view.getUint32(at, true) !== 0x02014b50) throw new Error('zip');
@@ -38,7 +39,10 @@ async function unzip(bytes) {
       const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
       const data = bytes.subarray(start, start + size);
       if (method !== 0 && method !== 8) throw new Error('zip');
-      files.push({ name, text: new TextDecoder().decode(method === 8 ? await inflate(data, 'deflate-raw') : data) });
+      const body = method === 8 ? await inflate(data, 'deflate-raw', room) : data;
+      room -= body.length;
+      if (room < 0) throw new Error('grande');
+      files.push({ name, text: new TextDecoder().decode(body) });
     }
     at += 46 + nameSize + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
   }
@@ -83,14 +87,14 @@ const OUTSIDE_STATUS = {
   watching: 'watching', completed: 'done', plantowatch: 'want', plan_to_watch: 'want', 'plan to watch': 'want',
   hold: 'paused', 'on-hold': 'paused', on_hold: 'paused', dropped: 'dropped', notinteresting: 'dropped',
 };
-const outsideStatus = (s) => OUTSIDE_STATUS[String(s || '').toLowerCase()] || 'want';
+const outsideStatus = (s) => { const k = String(plain(s)).toLowerCase(); return Object.hasOwn(OUTSIDE_STATUS, k) ? OUTSIDE_STATUS[k] : 'want'; };
 
 function createCollector() {
   const map = new Map();
   return {
     list: () => [...map.values()],
     get(type, title, year, ids = {}) {
-      const name = String(title || '').trim();
+      const name = String(plain(title)).trim();
       if (!name) return null;
       const key = `${type}|${ids.mal || ids.tmdb || ids.imdb || ids.tvdb || `${fold(name)}|${type === 'filme' ? year || '' : ''}`}`;
       if (!map.has(key)) map.set(key, { type, title: name, year: Number(year) || null, ids, status: null, season: 0, ep: 0, rating: 0, notes: '' });
@@ -102,7 +106,7 @@ function createCollector() {
 function sawEpisode(entry, season, ep) {
   const s = Number(season);
   const e = Number(ep);
-  if (!entry || !(s > 0) || !(e > 0)) return;
+  if (!entry || !(s > 0 && s <= MAX_SEASONS) || !(e > 0 && e <= MAX_COUNT)) return;
   if (s > entry.season || (s === entry.season && e > entry.ep)) { entry.season = s; entry.ep = e; }
   entry.status = 'watching';
 }
@@ -110,7 +114,7 @@ function sawEpisode(entry, season, ep) {
 function readSimkl(data, out) {
   for (const [key, type] of [['shows', 'serie'], ['anime', 'anime'], ['movies', 'filme']]) {
     for (const row of Array.isArray(data[key]) ? data[key] : []) {
-      const media = row.show || row.movie || row.anime;
+      const media = row?.show || row?.movie || row?.anime;
       if (!media) continue;
       const entry = out.get(type, media.title, media.year, media.ids || {});
       if (!entry) continue;
@@ -186,7 +190,7 @@ function readOutside(files) {
     }
   }
   // Só nota, sem dizer se viu: quem deu nota já viu.
-  return out.list().map((e) => ({ ...e, status: e.status || (e.rating ? 'done' : 'want') }));
+  return out.list().map((e) => ({ ...e, season: int(e.season, 0, 0, MAX_SEASONS), ep: int(e.ep, 0, 0), status: e.status || (e.rating ? 'done' : 'want') }));
 }
 
 /* ---------- Achar cada título nos catálogos ---------- */
@@ -281,9 +285,11 @@ function buildItem(entry, match, extra) {
 /* ---------- Tela ---------- */
 
 let importStop = false;
+let importRun = 0; // cada arquivo é uma vez; a anterior para quando outra começa
 let importEntries = [];
 
 async function importAny(file) {
+  importRun++;
   let files;
   try {
     files = await readFiles(file);
@@ -295,7 +301,7 @@ async function importAny(file) {
     try { data = JSON.parse(files[0].text); } catch { /* cai no aviso abaixo */ }
     if (Array.isArray(data?.items)) return importOwn(data.items);
   }
-  importEntries = readOutside(files);
+  try { importEntries = readOutside(files); } catch { importEntries = []; }
   if (!importEntries.length) return toast('Num reconheci esse arquivo. Serve cópia do Uaitch, TV Time, Trakt, Simkl ou MyAnimeList.');
   const count = (type) => importEntries.filter((e) => e.type === type).length;
   $('importStatus').textContent = `Achei ${importEntries.length} títulos: ${count('serie')} séries, ${count('filme')} filmes e ${count('anime')} animes. O que já tá nas suas listas num muda.`;
@@ -322,6 +328,9 @@ function importOwn(rawItems) {
 
 async function runImport() {
   importStop = false;
+  const run = ++importRun;
+  const entries = importEntries;
+  const stopped = () => importStop || run !== importRun;
   $('importStart').hidden = true;
   $('importCancel').textContent = 'Parar';
   const added = [];
@@ -329,11 +338,11 @@ async function runImport() {
   let kept = 0;
   let broken = 0;
   let animes = new Map();
-  try { animes = await resolveMal(importEntries.filter((e) => e.type === 'anime')); } catch { /* tenta um por um abaixo */ }
+  try { animes = await resolveMal(entries.filter((e) => e.type === 'anime')); } catch { /* tenta um por um abaixo */ }
 
-  for (const [k, entry] of importEntries.entries()) {
-    if (importStop) break;
-    $('importStatus').textContent = `Procurano ${k + 1} de ${importEntries.length}: ${entry.title}`;
+  for (const [k, entry] of entries.entries()) {
+    if (stopped()) break;
+    $('importStatus').textContent = `Procurano ${k + 1} de ${entries.length}: ${entry.title}`;
     let match = null;
     let extra = {};
     try {
@@ -352,6 +361,8 @@ async function runImport() {
 
   const before = snapshot();
   added.filter((i) => !find(i.id)).forEach((i) => { delete deleted[i.id]; items.push(i); });
+  if (added.length) commit(`Títulos trazidos: ${added.length}`, before);
+  if (run !== importRun) return;
   $('importCancel').textContent = 'Fechar';
   const parts = [`Entraram ${added.length} títulos.`];
   if (kept) parts.push(`${kept} já tavam nas suas listas.`);
@@ -364,7 +375,6 @@ async function runImport() {
       el('ul', {}, ...missing.slice(0, 100).map((t) => el('li', { textContent: t }))));
   }
   importEntries = [];
-  if (added.length) commit(`Títulos trazidos: ${added.length}`, before);
 }
 
 $('importStart').onclick = runImport;

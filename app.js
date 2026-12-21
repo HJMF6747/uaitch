@@ -19,6 +19,8 @@ const GENRES = {
   Children: 'Infantil', Espionage: 'Espionagem', Legal: 'Tribunal', Anime: 'Anime', Mecha: 'Mecha', 'Mahou Shoujo': 'Garotas mágicas',
 };
 
+const genreName = (g) => (Object.hasOwn(GENRES, g) ? GENRES[g] : g);
+
 const $ = (id) => document.getElementById(id);
 
 function el(tag, props = {}, ...children) {
@@ -33,58 +35,80 @@ function el(tag, props = {}, ...children) {
 
 /* ---------- Dados ---------- */
 
-const int = (v, min, fallback) => {
-  const n = Number(v);
-  return v !== null && v !== '' && Number.isInteger(n) && n >= min ? n : fallback;
+// Limites generosos para dados de verdade, mas que impedem um arquivo ruim de travar o app.
+const MAX_COUNT = 1e5;
+const MAX_SEASONS = 1000;
+const plain = (v) => (typeof v === 'string' || typeof v === 'number' ? v : '');
+const int = (v, min, fallback, max = MAX_COUNT) => {
+  const n = Number(plain(v));
+  return plain(v) !== '' && Number.isInteger(n) && n >= min && n <= max ? n : fallback;
 };
+const LAST_DATE = Date.UTC(2100, 0, 1);
+const date = (v) => { const n = Number(plain(v)); return n > 0 && n < LAST_DATE ? n : 0; };
+// Relógio adiantado: sem esse teto, a versão "do futuro" ganharia para sempre na sincronização.
+const changedAt = (v) => Math.min(date(v) || Date.now(), Date.now() + 864e5);
+
+function cleanId(raw) {
+  const id = String(plain(raw)).slice(0, 300);
+  if (!id) return `manual:${crypto.randomUUID()}`;
+  // O número vai no endereço do catálogo: qualquer outra coisa ali não é de confiança.
+  return /^(tvmaze|anilist|wikipedia|tmdb-tv|tmdb-movie):(?!\d+$)/.test(id) ? `manual:${id}` : id;
+}
+
+function cleanSeasons(raw) {
+  const map = new Map();
+  for (const s of Array.isArray(raw) ? raw : []) {
+    const n = int(s?.n, 0, null);
+    if (n !== null && !map.has(n)) map.set(n, { n, count: int(s.count, 0, null) });
+    if (map.size >= MAX_SEASONS) break;
+  }
+  return map.size ? [...map.values()].sort((a, b) => a.n - b.n) : [{ n: 1, count: null }];
+}
 
 // Usado tanto ao abrir quanto ao importar: nunca confia no formato do arquivo.
 function cleanItem(raw) {
   if (!raw || typeof raw !== 'object' || typeof raw.title !== 'string' || !raw.title.trim()) return null;
   if (!Object.hasOwn(TYPES, raw.type)) return null;
-  let seasons = (Array.isArray(raw.seasons) ? raw.seasons : [])
-    .map((s) => ({ n: int(s?.n, 0, null), count: int(s?.count, 0, null) }))
-    .filter((s) => s.n !== null);
-  if (!seasons.length) seasons = [{ n: 1, count: null }];
+  const seasons = cleanSeasons(raw.seasons);
   return {
-    id: String(raw.id || crypto.randomUUID()),
+    id: cleanId(raw.id),
     title: raw.title.trim().slice(0, 300),
     type: raw.type,
     single: raw.type === 'filme' || raw.single === true,
     year: int(raw.year, 1800, null),
-    poster: /^https:\/\//.test(raw.poster) ? raw.poster : '',
+    poster: /^https:\/\//.test(plain(raw.poster)) ? raw.poster : '',
     status: Object.hasOwn(STATUS, raw.status) ? raw.status : 'want',
     seasons,
     ended: raw.ended === true,
     season: int(raw.season, 0, seasons[0].n),
     ep: int(raw.ep, 0, 0),
     rating: Math.min(5, int(raw.rating, 0, 0)),
-    notes: String(raw.notes || '').slice(0, 2000),
-    updated: Number(raw.updated) || Date.now(),
-    synced: Number(raw.synced) || 0,
-    next: Number(raw.next?.t) > 0
-      ? { t: Number(raw.next.t), s: int(raw.next.s, 0, 1), e: int(raw.next.e, 0, 0), exact: raw.next.exact === true } : null,
+    notes: String(plain(raw.notes)).slice(0, 2000),
+    updated: changedAt(raw.updated),
+    synced: date(raw.synced),
+    next: date(raw.next?.t)
+      ? { t: date(raw.next.t), s: int(raw.next.s, 0, 1), e: int(raw.next.e, 0, 0), exact: raw.next.exact === true } : null,
     runtime: int(raw.runtime, 1, null),
-    genres: (Array.isArray(raw.genres) ? raw.genres : []).filter((g) => typeof g === 'string').slice(0, 10),
+    genres: (Array.isArray(raw.genres) ? raw.genres : []).filter((g) => typeof g === 'string').slice(0, 10).map((g) => g.slice(0, 60)),
     where: typeof raw.where === 'string' ? raw.where.slice(0, 80) : '',
     whereAuto: typeof raw.whereAuto === 'string' ? raw.whereAuto.slice(0, 80) : '',
     about: typeof raw.about === 'string' ? raw.about.slice(0, 1500) : '',
     rewatches: int(raw.rewatches, 0, 0),
     history: (Array.isArray(raw.history) ? raw.history : [])
-      .filter((h) => Number(h?.t) > 0)
-      .map((h) => ({ t: Number(h.t), s: int(h.s, 0, null), e: int(h.e, 0, null), done: h.done === true }))
+      .filter((h) => date(h?.t))
+      .map((h) => ({ t: date(h.t), s: int(h.s, 0, null), e: int(h.e, 0, null), done: h.done === true }))
       .slice(-3000),
     meta: raw.meta === true,
     tags: [...new Set((Array.isArray(raw.tags) ? raw.tags : []).filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().slice(0, 40)))].slice(0, 30),
     // "2" é a nota da temporada 2; "2:5", do episódio 5 dela.
     epRatings: Object.fromEntries(Object.entries(raw.epRatings && typeof raw.epRatings === 'object' ? raw.epRatings : {})
-      .filter(([k, v]) => /^\d+(:\d+)?$/.test(k) && int(v, 1, 0)).map(([k, v]) => [k, Math.min(5, Number(v))])),
+      .filter(([k, v]) => /^\d{1,5}(:\d{1,5})?$/.test(k) && int(v, 1, 0)).slice(0, 10000).map(([k, v]) => [k, Math.min(5, Number(v))])),
   };
 }
 
 // Títulos tirados, com a hora: sem isso, a sincronização traria eles de volta.
 let deleted = {};
-const cleanDeleted = (raw) => Object.fromEntries(Object.entries(raw && typeof raw === 'object' ? raw : {}).filter(([, t]) => Number(t) > 0).map(([k, t]) => [k, Number(t)]));
+const cleanDeleted = (raw) => Object.fromEntries(Object.entries(raw && typeof raw === 'object' ? raw : {}).filter(([, t]) => date(t)).map(([k, t]) => [k, changedAt(t)]));
 
 function load() {
   let text = null;
@@ -92,7 +116,8 @@ function load() {
     text = localStorage.getItem(KEY);
     const data = JSON.parse(text);
     deleted = cleanDeleted(data?.deleted);
-    return Array.isArray(data?.items) ? data.items.map(cleanItem).filter(Boolean) : [];
+    const list = Array.isArray(data?.items) ? data.items.map(cleanItem).filter(Boolean) : [];
+    return [...new Map(list.map((i) => [i.id, i])).values()];
   } catch {
     // Dados estragados: guarda como estavam, porque o próximo salvamento escreveria por cima.
     try { if (text) localStorage.setItem(`${KEY}.estragado`, text); } catch { /* sem espaço */ }
@@ -124,23 +149,32 @@ function save() {
 function commit(message, before) {
   const ok = save();
   render();
-  if (ok) toast(message, before);
+  if (ok) toast(message, before, before && snapshot());
 }
 
 const snapshot = () => JSON.stringify(items);
 
 // Volta ao que era antes. A hora nova faz o desfazer valer também nos outros aparelhos.
-function restore(before) {
-  const old = JSON.parse(before);
+// Só mexe no que aquela ação mudou: o que chegou de outro aparelho depois dela fica.
+function restore(before, after) {
+  const byId = (text) => new Map(JSON.parse(text).map((i) => [i.id, i]));
+  const old = byId(before);
+  const changed = byId(after);
   const now = Date.now();
   const current = new Map(items.map((i) => [i.id, i]));
-  for (const i of old) {
-    if (JSON.stringify(current.get(i.id)) !== JSON.stringify(i)) i.updated = now;
-    delete deleted[i.id];
-    current.delete(i.id);
+  for (const id of new Set([...old.keys(), ...changed.keys()])) {
+    const i = old.get(id);
+    if (JSON.stringify(i) === JSON.stringify(changed.get(id))) continue;
+    if (i) {
+      i.updated = now;
+      current.set(id, i);
+      delete deleted[id];
+    } else {
+      current.delete(id);
+      deleted[id] = now;
+    }
   }
-  for (const id of current.keys()) deleted[id] = now;
-  items = old;
+  items = [...current.values()];
   save();
   render();
   renderResults();
@@ -517,7 +551,7 @@ const search = {
 
 function poster(item) {
   const box = el('div', { className: 'poster', 'aria-hidden': 'true' });
-  const letter = item.title.slice(0, 1).toUpperCase();
+  const letter = String.fromCodePoint(item.title.codePointAt(0)).toUpperCase();
   if (/^https:\/\//.test(item.poster || '')) {
     const img = el('img', { alt: '', loading: 'lazy', referrerPolicy: 'no-referrer', src: item.poster });
     img.onerror = () => box.replaceChildren(letter);
@@ -659,7 +693,7 @@ function statsView() {
   const tile = (value, label) => el('div', { className: 'tile' }, el('strong', { textContent: value }), el('span', { textContent: label }));
 
   const count = new Map();
-  for (const { i } of seen) for (const g of new Set(i.genres.map((x) => GENRES[x] || x))) count.set(g, (count.get(g) || 0) + 1);
+  for (const { i } of seen) for (const g of new Set(i.genres.map(genreName))) count.set(g, (count.get(g) || 0) + 1);
   const top = [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'pt-BR')).slice(0, 6);
   const hours = minutes / 60;
 
@@ -735,14 +769,14 @@ function renderLists() {
 }
 
 let toastTimer;
-function toast(message, before) {
+function toast(message, before, after = before) {
   const box = $('toast');
   clearTimeout(toastTimer);
   box.replaceChildren(el('span', { textContent: message }));
   if (before) {
     box.append(el('button', {
       type: 'button', textContent: 'Desfazer',
-      onclick: () => { restore(before); box.hidePopover(); },
+      onclick: () => { restore(before, after); box.hidePopover(); },
     }));
   }
   // Fora da janela aberta o botão Desfazer ficaria sem clique.
@@ -801,7 +835,7 @@ function renderTitle() {
       el('p', { className: 'progress-text', textContent: `Em “${STATUS[i.status].label}”` }),
       el('p', { className: 'meta', textContent: [TYPES[i.type], i.year].filter(Boolean).join(', ') }),
       i.runtime ? el('p', { className: 'meta', textContent: i.single ? duration(i.runtime) : `Uns ${duration(i.runtime)} por episódio` }) : null,
-      i.genres.length ? el('p', { className: 'meta', textContent: i.genres.map((g) => GENRES[g] || g).join(', ') }) : null,
+      i.genres.length ? el('p', { className: 'meta', textContent: i.genres.map(genreName).join(', ') }) : null,
       i.where ? el('p', { className: 'meta', textContent: `Onde assistir: ${i.where}` }) : null,
       i.tags.length ? el('p', { className: 'meta', textContent: `Nas listas: ${i.tags.join(', ')}` }) : null,
       i.rating ? el('p', { className: 'meta', textContent: `Nota ${i.rating}: ${RATINGS[i.rating]}` }) : null)),
@@ -925,8 +959,8 @@ async function runSearch() {
   try {
     const r = await search[type](q);
     if (run !== searchRun) return;
-    found = r;
-    $('searchStatus').textContent = r.length ? '' : 'Num achei nada. Tente o título original ou ponha na mão.';
+    found = r.filter((x) => x.title);
+    $('searchStatus').textContent = found.length ? '' : 'Num achei nada. Tente o título original ou ponha na mão.';
     renderResults();
   } catch (err) {
     if (run !== searchRun) return;
@@ -963,6 +997,8 @@ async function addItem(result, status) {
     try { extra = await fetchProgress(result.id); } catch { failed = true; }
   }
   busy.delete(result.id);
+  // Pode ter chegado de outro aparelho enquanto o catálogo respondia.
+  if (find(result.id)) return renderResults();
   const before = snapshot();
   const item = cleanItem({ ...result, ...extra, whereAuto: extra.where ?? result.where, status, updated: Date.now() });
   // Pode ter sido visto há anos: não entra no diário de hoje.
@@ -1006,6 +1042,8 @@ function openEdit(id) {
   $('seasonField').hidden = i.type === 'anime' && isCatalog(i);
   $('totalField').hidden = isCatalog(i);
   form.season.min = Math.min(1, i.seasons[0].n);
+  // No catálogo só existem as temporadas dele; na mão, a pessoa é que sabe.
+  form.season.max = isCatalog(i) ? Math.max(i.season, i.seasons.at(-1).n) : MAX_SEASONS;
   form.season.value = i.season;
   form.ep.value = i.ep;
   form.total.value = currentSeason(i)?.count ?? '';
@@ -1034,6 +1072,7 @@ form.addEventListener('submit', (e) => {
       if (s) s.count = count;
       else i.seasons.push({ n: i.season, count });
       i.seasons.sort((a, b) => a.n - b.n);
+      if (count !== null) i.ep = Math.min(i.ep, count);
       i.ended = i.type === 'anime' && count !== null;
     }
   }
@@ -1065,11 +1104,13 @@ $('deleteBtn').onclick = () => {
 
 const BACKUP_KEY = 'uaitch.copia';
 const DAY = 864e5;
+const remember = (key, value) => { try { localStorage.setItem(key, value); } catch { /* sem armazenamento, só não lembra */ } };
+const recall = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
 
 function needsBackup() {
   if (items.length < 3 || sync?.token) return false;
-  const last = Number(localStorage.getItem(BACKUP_KEY));
-  if (!last) { try { localStorage.setItem(BACKUP_KEY, Date.now()); } catch { /* sem armazenamento */ } return false; }
+  const last = Number(recall(BACKUP_KEY));
+  if (!last) { remember(BACKUP_KEY, Date.now()); return false; }
   return Date.now() - last > 14 * DAY && items.some((i) => i.updated > last);
 }
 
@@ -1091,12 +1132,12 @@ async function deliverFile(file) {
 async function backup() {
   const name = `uaitch-${new Date().toISOString().slice(0, 10)}.json`;
   if (await deliverFile(new File([JSON.stringify({ version: 1, items }, null, 2)], name, { type: 'application/json' })) === false) return;
-  localStorage.setItem(BACKUP_KEY, Date.now());
+  remember(BACKUP_KEY, Date.now());
   render();
 }
 $('exportBtn').onclick = backup;
 $('backupNow').onclick = backup;
-$('backupLater').onclick = () => { localStorage.setItem(BACKUP_KEY, Date.now() - 11 * DAY); render(); };
+$('backupLater').onclick = () => { remember(BACKUP_KEY, Date.now() - 11 * DAY); render(); };
 /* ---------- Chave do TMDB ---------- */
 
 const linkable = () => items.filter((i) => /^(tvmaze|wikipedia):/.test(i.id));
@@ -1243,8 +1284,6 @@ $('iosHint').hidden = !/iPhone|iPad|iPod/.test(navigator.userAgent) || navigator
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   navigator.serviceWorker.register('sw.js').catch(() => { /* sem isso o app só perde o uso offline */ });
 }
-// Pede ao navegador para não apagar as listas quando faltar espaço.
-if (items.length) navigator.storage?.persist?.().catch(() => {});
 
 // Chamado no fim do sync.js, quando os outros arquivos já carregaram.
 async function startApp() {

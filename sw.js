@@ -2,7 +2,7 @@
 
 // Faz o app abrir sem internet. As listas não passam por aqui: ficam no localStorage.
 const PREFIX = 'uaitch-';
-const CACHE = `${PREFIX}v3`;
+const CACHE = `${PREFIX}v4`;
 const SHELL = ['./', 'style.css', 'app.js', 'import.js', 'sync.js', 'notify.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-180.png'];
 const FONTS = ['https://fonts.googleapis.com', 'https://fonts.gstatic.com'];
 
@@ -20,7 +20,8 @@ self.addEventListener('activate', (e) => {
 
 async function fromNetwork(request, key, options) {
   const response = await fetch(request, options);
-  if (response.ok) await (await caches.open(CACHE)).put(key, response.clone());
+  // Sem espaço para guardar, a página ainda tem que abrir.
+  if (response.ok) try { await (await caches.open(CACHE)).put(key, response.clone()); } catch { /* fica sem a cópia */ }
   return response;
 }
 
@@ -41,7 +42,9 @@ async function appFile(event) {
 // A lista é escrita pelo notify.js; o que já avisou fica anotado para não repetir.
 async function checkNotices() {
   const cache = await caches.open('avisos-uaitch');
-  const read = async (key) => (await cache.match(key))?.json().catch(() => []) || [];
+  const read = async (key) => {
+    try { const x = await (await cache.match(key)).json(); return Array.isArray(x) ? x.filter(Boolean) : []; } catch { return []; }
+  };
   const list = await read('./avisos.json');
   const told = await read('./avisados.json');
   const due = list.filter((x) => x.at <= Date.now() && !told.includes(x.key));

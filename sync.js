@@ -66,10 +66,12 @@ async function syncNow(manual = false) {
   if (!sync?.token || !navigator.onLine) return manual && syncMessage('Cê tá sem internet.');
   if (syncing) { syncAgain = true; return; }
   syncing = true;
+  const conf = sync; // a pessoa pode desligar no meio
   clearTimeout(syncTimer);
   if (manual) syncMessage('Sincronizano…');
   try {
-    const remote = await readRemote(sync);
+    const remote = await readRemote(conf);
+    if (sync !== conf) throw new Error('desligada');
     const mine = stateText(items.map(cleanItem), deleted);
     const merged = mergeState({ items: items.map(cleanItem), deleted }, remote);
     const text = stateText(merged.items, merged.deleted);
@@ -82,19 +84,21 @@ async function syncNow(manual = false) {
       render();
     }
     if (text !== remote.text) {
-      await github(`gists/${sync.gist}`, sync.token, { method: 'PATCH', body: JSON.stringify({ files: { [SYNC_FILE]: { content: text } } }) });
+      await github(`gists/${conf.gist}`, conf.token, { method: 'PATCH', body: JSON.stringify({ files: { [SYNC_FILE]: { content: text } } }) });
     }
-    sync.at = Date.now();
-    sync.error = '';
+    conf.at = Date.now();
+    conf.error = '';
   } catch (err) {
-    sync.error = err.status === 401 ? 'O GitHub num aceitou mais a chave. Ela pode ter vencido: crie outra e ligue de novo.'
+    conf.error = err.status === 401 ? 'O GitHub num aceitou mais a chave. Ela pode ter vencido: crie outra e ligue de novo.'
       : err.status === 404 ? 'Num achei suas listas no GitHub. Desligue e ligue de novo.'
         : 'Num consegui sincronizar agora. Tento de novo sozinho.';
   }
   applyingSync = false;
   syncing = false;
-  if (sync) localStorage.setItem(SYNC_KEY, JSON.stringify(sync));
-  showSync();
+  if (sync === conf) {
+    remember(SYNC_KEY, JSON.stringify(sync));
+    showSync();
+  }
   if (syncAgain) { syncAgain = false; queueSync(); }
 }
 
