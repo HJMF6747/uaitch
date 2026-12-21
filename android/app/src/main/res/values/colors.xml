@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="claro">#e6ecf4</color>
+    <color name="escuro">#0c1330</color>
+    <color name="fundo">#e6ecf4</color>
+    <color name="icone">#ffffff</color>
+</resources>

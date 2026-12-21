@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="novo" android:enabled="true" android:icon="@mipmap/ic_launcher" android:shortcutShortLabel="@string/novo">
+        <intent android:action="android.intent.action.VIEW" android:data="https://hjmf6747.github.io/uaitch/?ir=novo" android:targetClass="com.google.androidbrowserhelper.trusted.LauncherActivity" android:targetPackage="io.github.hjmf6747.uaitch" />
+    </shortcut>
+    <shortcut android:shortcutId="vem" android:enabled="true" android:icon="@mipmap/ic_launcher" android:shortcutShortLabel="@string/vem">
+        <intent android:action="android.intent.action.VIEW" android:data="https://hjmf6747.github.io/uaitch/?ir=vem" android:targetClass="com.google.androidbrowserhelper.trusted.LauncherActivity" android:targetPackage="io.github.hjmf6747.uaitch" />
+    </shortcut>
+    <shortcut android:shortcutId="print" android:enabled="true" android:icon="@mipmap/ic_launcher" android:shortcutShortLabel="@string/print">
+        <intent android:action="android.intent.action.VIEW" android:data="https://hjmf6747.github.io/uaitch/?print" android:targetClass="com.google.androidbrowserhelper.trusted.LauncherActivity" android:targetPackage="io.github.hjmf6747.uaitch" />
+    </shortcut>
+</shortcuts>

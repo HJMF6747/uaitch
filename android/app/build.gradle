@@ -1,0 +1,20 @@
+plugins { id 'com.android.application' }
+
+// O app abre o site em tela cheia. Mudança no site não precisa de versão nova na loja.
+android {
+    namespace 'io.github.hjmf6747.uaitch'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'io.github.hjmf6747.uaitch'
+        minSdk 26
+        targetSdk 36
+        versionCode 1 // sobe 1 a cada envio pra Google Play
+        versionName '1.0.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies { implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.8.0' }

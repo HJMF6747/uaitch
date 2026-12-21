@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Uaitch</string>
+    <string name="site" translatable="false">https://hjmf6747.github.io/uaitch/</string>
+    <string name="asset_statements" translatable="false">[{\"relation\":[\"delegate_permission/common.handle_all_urls\"],\"target\":{\"namespace\":\"web\",\"site\":\"https://hjmf6747.github.io\"}}]</string>
+    <string name="share_target" translatable="false">{\"action\":\"https://hjmf6747.github.io/uaitch/receber-print\",\"method\":\"POST\",\"enctype\":\"multipart/form-data\",\"params\":{\"files\":[{\"name\":\"prints\",\"accept\":[\"image/*\"]}]}}</string>
+    <string name="novo">Pôr na lista</string>
+    <string name="vem">Vem aí</string>
+    <string name="print">Achar pelo print</string>
+</resources>

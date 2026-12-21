@@ -1,0 +1,60 @@
+name: Apps das lojas
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['android/**', 'ios/**', '.github/workflows/lojas.yml']
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.14.3' }
+      # Sai sem assinatura: a chave fica só com o dono do app.
+      - run: gradle -p android bundleRelease assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: android/app/build/outputs/bundle/release/app-release.aab, if-no-files-found: error }
+      - name: Libera a aceleração do simulador
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          script: bash android/teste.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: fotos-android, path: fotos }
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: cd ios && xcodegen generate
+      - run: xcodebuild -version && xcodebuild -project ios/Uaitch.xcodeproj -scheme Uaitch -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build -quiet
+      - run: xcodebuild -project ios/Uaitch.xcodeproj -scheme Uaitch -destination 'generic/platform=iOS Simulator' -derivedDataPath saida CODE_SIGNING_ALLOWED=NO build -quiet
+      - name: Abre num iPhone simulado
+        run: |
+          set -ex
+          ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=[x for l in json.load(sys.stdin)['devices'].values() for x in l if 'iPhone' in x['name']]; print(([x for x in d if 'Pro Max' in x['name']] or d)[-1]['udid'])")
+          xcrun simctl boot "$ID"; xcrun simctl bootstatus "$ID" -b
+          xcrun simctl install "$ID" saida/Build/Products/Debug-iphonesimulator/Uaitch.app
+          mkdir -p fotos
+          xcrun simctl launch "$ID" io.github.hjmf6747.uaitch
+          sleep 30
+          xcrun simctl io "$ID" screenshot fotos/abre.png
+          xcrun simctl spawn "$ID" launchctl list | grep uaitch
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: fotos-ios, path: fotos }

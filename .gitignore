@@ -1,1 +1,7 @@
 .claude/
+# Chave de assinatura e material das lojas: ficam só com o dono do app.
+loja/
+*.jks
+*.p12
+*.aab
+*.xcodeproj

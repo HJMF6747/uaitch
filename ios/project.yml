@@ -1,0 +1,31 @@
+name: Uaitch
+options:
+  bundleIdPrefix: io.github.hjmf6747
+  deploymentTarget: { iOS: "16.0" }
+targets:
+  Uaitch:
+    type: application
+    platform: iOS
+    sources: [Uaitch]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.hjmf6747.uaitch
+        MARKETING_VERSION: 1.0.0
+        CURRENT_PROJECT_VERSION: 1
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Uaitch/Info.plist
+      properties:
+        CFBundleDisplayName: Uaitch
+        CFBundleDevelopmentRegion: pt-BR
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.entertainment
+        ITSAppUsesNonExemptEncryption: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UILaunchScreen: { UIColorName: Fundo }
+        UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false }
+        WKAppBoundDomains: [hjmf6747.github.io]
+        NSCameraUsageDescription: Pra fotografar uma tela e achar o título que aparece nela.
