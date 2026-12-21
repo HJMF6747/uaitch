@@ -2,7 +2,7 @@
 
 // Faz o app abrir sem internet. As listas não passam por aqui: ficam no localStorage.
 const PREFIX = 'uaitch-';
-const CACHE = `${PREFIX}v5`;
+const CACHE = `${PREFIX}v6`;
 const SHELL = ['./', 'style.css', 'app.js', 'import.js', 'sync.js', 'notify.js', 'prints.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-180.png'];
 const FONTS = ['https://fonts.googleapis.com', 'https://fonts.gstatic.com'];
 

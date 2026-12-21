@@ -336,8 +336,8 @@ function printResult(r) {
     type: 'button', className: status === 'want' ? 'primary' : '', textContent: STATUS[status].label, 'aria-label': `Pôr ${r.title} em ${STATUS[status].label}`,
     disabled: busy.has(r.id), 'data-act': `print:${status}:${r.id}`, onclick: () => { addItem(r, status); render(); },
   });
-  return el('article', { className: 'result' }, poster(r), el('div', { className: 'body' },
-    el('h3', { textContent: r.title }),
+  return el('article', { className: 'result' }, resultPoster(r, have), el('div', { className: 'body' },
+    el('h3', {}, resultTitle(r, have)),
     el('p', { className: 'meta', textContent: [r.single && r.type === 'anime' ? 'Filme de anime' : TYPES[r.type], r.year].filter(Boolean).join(', ') }),
     have ? el('p', { className: 'progress-text', textContent: `Já tá em “${STATUS[have.status].label}”` })
       : el('div', { className: 'actions' }, add('want'), add('watching'), add('done'))));

@@ -345,7 +345,7 @@ async function getJSON(url, options) {
   return r.json();
 }
 
-const ANIME_FIELDS = 'id title{romaji english} episodes status format startDate{year} coverImage{large} nextAiringEpisode{episode airingAt} duration genres externalLinks{site type}';
+const ANIME_FIELDS = 'id title{romaji english} description(asHtml:false) episodes status format startDate{year} coverImage{large} nextAiringEpisode{episode airingAt} duration genres externalLinks{site type}';
 // O AniList mistura serviços do mundo todo; estes são os que operam no Brasil.
 const BR_STREAMING = ['Crunchyroll', 'Netflix', 'Amazon Prime Video', 'Disney Plus', 'HBO Max', 'Max'];
 
@@ -358,6 +358,9 @@ async function anilist(query, variables) {
   return r.data;
 }
 
+// As sinopses do TVmaze e do AniList vêm com HTML. Só o texto interessa; nada ali é executado.
+const plainText = (html) => (html ? new DOMParser().parseFromString(String(html).replace(/<br\s*\/?>|<\/p>/gi, ' '), 'text/html').body.textContent.replace(/\s+/g, ' ').trim() : '');
+
 function animeProgress(m) {
   const ended = m.status === 'FINISHED' || m.status === 'CANCELLED';
   let count = m.episodes ?? null;
@@ -367,7 +370,7 @@ function animeProgress(m) {
   return {
     seasons: [{ n: 1, count }], ended, synced: Date.now(), meta: true,
     next: n ? { t: n.airingAt * 1000, s: 1, e: n.episode, exact: true } : null,
-    runtime: m.duration, genres: m.genres || [],
+    runtime: m.duration, genres: m.genres || [], about: plainText(m.description),
     where: BR_STREAMING.filter((s) => m.externalLinks?.some((l) => l.type === 'STREAMING' && l.site === s)).join(', '),
   };
 }
@@ -450,7 +453,7 @@ async function fetchProgress(id) {
   return {
     seasons, ended, synced: now, meta: true, next,
     runtime: show.averageRuntime || show.runtime, genres: show.genres || [],
-    where: show.webChannel?.name || show.network?.name || '',
+    where: show.webChannel?.name || show.network?.name || '', about: plainText(show.summary),
   };
 }
 
@@ -469,6 +472,44 @@ async function fetchEpisodes(id, season) {
       .map((e) => ({ e: e.number, name: e.name || '', t: e.airstamp ? Date.parse(e.airstamp) : null }));
   }
   return null;
+}
+
+/* A sinopse em português vem do TMDB ou da Wikipédia. As do TVmaze e do AniList são em inglês.
+   Fica na memória: some ao fechar o app e não pesa nas listas. */
+const aboutCache = new Map();
+
+async function fetchAbout(i) {
+  const [source, ref] = i.id.split(':');
+  if (source === 'wikipedia') {
+    const params = new URLSearchParams({ action: 'query', prop: 'extracts', exintro: '1', explaintext: '1', pageids: ref, format: 'json', origin: '*' });
+    const r = await getJSON(`https://pt.wikipedia.org/w/api.php?${params}`);
+    return { text: (r.query?.pages?.[ref]?.extract || '').trim().slice(0, 1500), lang: 'pt-BR' };
+  }
+  if (source === 'anilist' && tmdbKey) {
+    const kind = i.single ? 'movie' : 'tv';
+    const { results } = await tmdb(`search/${kind}`, { query: i.title });
+    // 16 é animação: evita trocar o anime pela versão com atores.
+    const hit = results.find((r) => r.overview && r.original_language === 'ja' && r.genre_ids?.includes(16)
+      && Math.abs(Number((r.first_air_date || r.release_date || '').slice(0, 4)) - i.year) <= 1);
+    if (hit) return { text: hit.overview, lang: 'pt-BR' };
+  }
+  if (i.about) return null;
+  if (source === 'tvmaze') return { text: plainText((await getJSON(`https://api.tvmaze.com/shows/${ref}`)).summary).slice(0, 1500), lang: 'en' };
+  if (source === 'anilist') return { text: plainText((await anilist('query($id:Int){Media(id:$id){description(asHtml:false)}}', { id: Number(ref) })).Media.description).slice(0, 1500), lang: 'en' };
+  if (source.startsWith('tmdb-') && tmdbKey) return { text: (await tmdb(`${source.slice(5)}/${ref}`)).overview || '', lang: 'pt-BR' };
+  return null;
+}
+
+function aboutOf(i) {
+  if (!aboutCache.has(i.id)) {
+    aboutCache.set(i.id, 'loading');
+    fetchAbout(i).then((x) => aboutCache.set(i.id, x), () => aboutCache.set(i.id, 'failed'))
+      .then(() => { if ($('titleDialog').open && titleId === i.id) render(); });
+  }
+  const got = aboutCache.get(i.id);
+  if (got?.text) return got;
+  if (i.about) return { text: i.about, lang: /^(tvmaze|anilist):/.test(i.id) ? 'en' : 'pt-BR' };
+  return { text: '', status: got === 'loading' ? 'Buscano a sinopse…' : got === 'failed' ? 'Num consegui buscar a sinopse agora.' : 'Esse título num tem sinopse no catálogo.' };
 }
 
 // Atualiza o que veio do catálogo sem pisar no que a pessoa escreveu.
@@ -522,7 +563,7 @@ const search = {
     const r = await getJSON(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(q)}`);
     return r.map(({ show: s }) => ({
       id: `tvmaze:${s.id}`, type: 'serie', title: s.name,
-      year: Number(s.premiered?.slice(0, 4)) || null, poster: s.image?.medium,
+      year: Number(s.premiered?.slice(0, 4)) || null, poster: s.image?.medium, about: plainText(s.summary),
     }));
   },
   async filme(q) {
@@ -713,6 +754,9 @@ function statsView() {
     }))]) : null].filter(Boolean);
 }
 
+// A tela do título abre por cima da busca; no HTML, quem pode ficar por cima vem depois.
+const topDialog = () => [...document.querySelectorAll('dialog[open]')].at(-1);
+
 function render() {
   const focused = document.activeElement?.dataset?.act;
   $('views').replaceChildren(...Object.entries(VIEWS).map(([key, label]) =>
@@ -723,7 +767,7 @@ function render() {
   else $('otherView').replaceChildren(...{ soon: soonView, diary: diaryView, stats: statsView }[view]());
   if ($('titleDialog').open) renderTitle();
   if ($('printDialog').open) renderPrints();
-  const root = document.querySelector('dialog[open]') || document;
+  const root = topDialog() || document;
   if (focused) [...root.querySelectorAll('[data-act]')].find((b) => b.dataset.act === focused)?.focus({ preventScroll: true });
 }
 
@@ -782,7 +826,7 @@ function toast(message, before, after = before) {
   }
   // Fora da janela aberta o botão Desfazer ficaria sem clique.
   if (box.matches(':popover-open')) box.hidePopover();
-  (document.querySelector('dialog[open]') || document.body).append(box);
+  (topDialog() || document.body).append(box);
   box.showPopover();
   toastTimer = setTimeout(() => box.matches(':popover-open') && box.hidePopover(), before ? 7000 : 4500);
 }
@@ -790,6 +834,7 @@ function toast(message, before, after = before) {
 /* ---------- Página do título ---------- */
 
 let titleId = null;
+let titleDraft = null; // o que ainda não está nas listas, aberto pela busca ou por um print
 let part = 0;
 const episodeCache = new Map(); // só na memória: cada abertura do app busca de novo
 
@@ -807,17 +852,51 @@ function parts(i) {
   });
 }
 
+async function openResult(result) {
+  if (find(result.id)) return openTitle(result.id);
+  titleDraft = { result, item: cleanItem({ ...result, status: 'want' }) };
+  titleId = result.id;
+  showTitle();
+  if (!/^(tvmaze|tmdb-tv|tmdb-movie):/.test(result.id)) return;
+  // Completa com temporadas, duração e onde assistir.
+  try {
+    const fresh = await fetchProgress(result.id);
+    if (titleDraft?.result !== result) return;
+    titleDraft.item = cleanItem({ ...result, ...fresh, poster: fresh.poster || result.poster, status: 'want' });
+    if ($('titleDialog').open) render();
+  } catch { /* fica com o que a busca trouxe */ }
+}
+
+function showTitle() {
+  if (['failed', null].includes(aboutCache.get(titleId))) aboutCache.delete(titleId);
+  if (!$('titleDialog').open) $('titleDialog').showModal();
+  $('titleDialog').scrollTop = 0;
+  render();
+}
+
 function openTitle(id) {
   const i = find(id);
   if (!i) return;
   titleId = id;
+  titleDraft = null;
   // Abre na parte onde está o próximo episódio.
   const next = currentSeason(i)?.count === i.ep && nextSeason(i) ? { s: nextSeason(i).n, e: 1 } : { s: i.season, e: i.ep + 1 };
   const all = parts(i);
   part = Math.max(0, all.findLastIndex((p) => p.s === next.s && p.from <= next.e));
-  $('titleDialog').showModal();
-  $('titleDialog').scrollTop = 0;
-  renderTitle();
+  showTitle();
+}
+
+// Os três que a pessoa mais usa; os outros dois só aparecem quando o título já está neles.
+function statusButtons(i, draft) {
+  const keys = ['watching', 'want', 'done'];
+  if (!draft && !keys.includes(i.status)) keys.push(i.status);
+  return el('div', { className: 'status-row', role: 'group', 'aria-label': draft ? 'Pôr na lista' : 'Lista' }, ...keys.map((key) => {
+    const on = !draft && i.status === key;
+    return el('button', {
+      type: 'button', textContent: STATUS[key].label, 'aria-pressed': String(on), disabled: busy.has(i.id), 'data-act': `status:${key}`,
+      onclick: () => { if (draft) { addItem(titleDraft.result, key); render(); } else if (!on) setStatus(i.id, key); },
+    });
+  }));
 }
 
 function duration(min) {
@@ -826,29 +905,36 @@ function duration(min) {
 }
 
 function renderTitle() {
-  const i = find(titleId);
+  const mine = find(titleId);
+  const draft = !mine && titleDraft?.item.id === titleId;
+  const i = mine || (draft && titleDraft.item);
   if (!i) return $('titleDialog').close();
-  const text = progressText(i);
   const t = i.single ? null : totals(i);
+  const text = !draft ? progressText(i) : t ? `${i.seasons.length > 1 ? `${i.seasons.length} temporadas, ` : ''}${t.total} episódio${t.total > 1 ? 's' : ''}` : '';
+  const about = aboutOf(i);
   $('titleName').textContent = i.title;
   $('titleBody').replaceChildren(...[
     el('div', { className: 'sheet' }, poster(i), el('div', { className: 'body' },
-      el('p', { className: 'progress-text', textContent: `Em “${STATUS[i.status].label}”` }),
       el('p', { className: 'meta', textContent: [TYPES[i.type], i.year].filter(Boolean).join(', ') }),
       i.runtime ? el('p', { className: 'meta', textContent: i.single ? duration(i.runtime) : `Uns ${duration(i.runtime)} por episódio` }) : null,
       i.genres.length ? el('p', { className: 'meta', textContent: i.genres.map(genreName).join(', ') }) : null,
       i.where ? el('p', { className: 'meta', textContent: `Onde assistir: ${i.where}` }) : null,
       i.tags.length ? el('p', { className: 'meta', textContent: `Nas listas: ${i.tags.join(', ')}` }) : null,
       i.rating ? el('p', { className: 'meta', textContent: `Nota ${i.rating}: ${RATINGS[i.rating]}` }) : null)),
+    statusButtons(i, draft),
     text ? el('p', { className: 'progress-text', textContent: text }) : null,
-    t && i.status !== 'done' ? el('progress', { max: t.total, value: t.seen, 'aria-label': `${t.seen} de ${t.total} episódios` }) : null,
+    t && !draft && i.status !== 'done' ? el('progress', { max: t.total, value: t.seen, 'aria-label': `${t.seen} de ${t.total} episódios` }) : null,
     i.next && i.next.t > Date.now() ? el('p', { className: 'meta', textContent: `Próximo: ${epText(i, i.next.s, i.next.e)}, ${whenText(i.next)}` }) : null,
-    el('div', { className: 'actions' }, mainAction(i),
+    draft ? null : el('div', { className: 'actions' },
+      (i.status === 'watching' && !i.single) || i.status === 'done' ? mainAction(i) : null,
       el('button', { type: 'button', textContent: 'Editar', onclick: () => { $('titleDialog').close(); openEdit(i.id); } })),
-    i.about ? el('p', { textContent: i.about }) : null,
+    el('section', {}, el('h3', { textContent: 'Sinopse' }),
+      about.text ? el('p', { className: 'synopsis', lang: about.lang, textContent: about.text }) : el('p', { className: 'hint', role: 'status', textContent: about.status }),
+      about.lang === 'en' && !tmdbKey ? el('p', { className: 'hint', textContent: 'Em inglês. Pra ver em português, ligue o “Catálogo em português” no fim da tela principal.' }) : null),
     i.notes ? el('p', { className: 'meta', textContent: `Sua anotação: ${i.notes}` }) : null,
   ].filter(Boolean));
-  renderEpisodes(i);
+  if (draft) $('episodes').replaceChildren();
+  else renderEpisodes(i);
 }
 
 function rateSelect(i, key, label) {
@@ -969,6 +1055,15 @@ async function runSearch() {
   }
 }
 
+const openFound = (r, have) => (have ? openTitle(have.id) : openResult(r));
+const resultTitle = (r, have) => el('button', { type: 'button', className: 'open-title', textContent: r.title, onclick: () => openFound(r, have), 'data-act': `title:${r.id}` });
+function resultPoster(r, have) {
+  const box = poster(r);
+  box.classList.add('opens');
+  box.onclick = () => openFound(r, have);
+  return box;
+}
+
 function renderResults() {
   $('results').replaceChildren(...found.map((r) => {
     const have = find(r.id) || (r.id.startsWith('tmdb-') && items.find((i) => i.type === r.type && i.year === r.year && fold(i.title) === fold(r.title)));
@@ -977,9 +1072,9 @@ function renderResults() {
       disabled: busy.has(r.id), onclick: () => addItem(r, status),
     });
     return el('article', { className: 'result' },
-      poster(r),
+      resultPoster(r, have),
       el('div', { className: 'body' },
-        el('h3', { textContent: r.title }),
+        el('h3', {}, resultTitle(r, have)),
         el('p', { className: 'meta', textContent: [r.single && r.type === 'anime' ? 'Filme de anime' : TYPES[r.type], r.year].filter(Boolean).join(', ') }),
         r.about ? el('p', { className: 'about', textContent: r.about }) : null,
         have
