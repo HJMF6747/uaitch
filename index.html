@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <!-- Só roda código do próprio app e só conversa com estes endereços. Catálogo novo precisa entrar aqui. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://static.tvmaze.com https://*.anilist.co https://image.tmdb.org https://www.themoviedb.org https://*.wikimedia.org https://covers.openlibrary.org https://archive.org https://*.us.archive.org; connect-src 'self' https://api.tvmaze.com https://graphql.anilist.co https://api.themoviedb.org https://*.wikipedia.org https://www.wikidata.org https://openlibrary.org https://brasilapi.com.br https://api.github.com https://gist.githubusercontent.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://static.tvmaze.com https://lain.bgm.tv https://image.tmdb.org https://www.themoviedb.org https://*.wikimedia.org https://covers.openlibrary.org https://archive.org https://*.us.archive.org; connect-src 'self' https://api.tvmaze.com https://api.bgm.tv https://query.wikidata.org https://api.themoviedb.org https://*.wikipedia.org https://www.wikidata.org https://openlibrary.org https://brasilapi.com.br https://api.github.com https://gist.githubusercontent.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
@@ -85,7 +85,7 @@
   </div>
   <p class="hint">Lê arquivos do TV Time, Trakt, Simkl, MyAnimeList, Goodreads e Netflix. Na Netflix, abra <a href="https://www.netflix.com/viewingactivity" target="_blank" rel="noopener noreferrer">o histórico do seu perfil</a> no navegador e toque em “Baixar tudo”.</p>
   <p id="iosHint" hidden>Pra instalar no iPhone: abra no Safari, toque em Compartilhar e depois em Adicionar à Tela de Início.</p>
-  <p class="credits">Dados de <a href="https://www.tvmaze.com" target="_blank" rel="noopener">TVmaze</a>, <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>, <a href="https://openlibrary.org" target="_blank" rel="noopener">Open Library</a>, <a href="https://brasilapi.com.br" target="_blank" rel="noopener">BrasilAPI</a> e <a href="https://pt.wikipedia.org" target="_blank" rel="noopener">Wikipédia</a>.</p>
+  <p class="credits">Dados de <a href="https://www.tvmaze.com" target="_blank" rel="noopener">TVmaze</a>, <a href="https://bgm.tv" target="_blank" rel="noopener">Bangumi</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/deed.pt-br" target="_blank" rel="noopener">CC BY-SA</a>), <a href="https://www.wikidata.org" target="_blank" rel="noopener">Wikidata</a>, <a href="https://openlibrary.org" target="_blank" rel="noopener">Open Library</a>, <a href="https://brasilapi.com.br" target="_blank" rel="noopener">BrasilAPI</a> e <a href="https://pt.wikipedia.org" target="_blank" rel="noopener">Wikipédia</a>.</p>
   <div class="credits" id="tmdbCredits" hidden>
     <img src="https://www.themoviedb.org/assets/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg" alt="TMDB" height="12" loading="lazy">
     <p lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
@@ -221,7 +221,7 @@
       <h2 id="tmdbTitle">Catálogo em português</h2>
       <button type="button" class="close" data-close aria-label="Fechar">✕</button>
     </div>
-    <p>Com uma chave gratuita do TMDB, séries e filmes vêm com título e sinopse em português, duração e onde assistir no Brasil. Animes continuam pelo AniList.</p>
+    <p>Com uma chave gratuita do TMDB, séries e filmes vêm com título e sinopse em português, duração e onde assistir no Brasil. Animes, mangás e manhwas continuam pelo Bangumi, e com a chave eles também mostram onde assistir.</p>
     <ol>
       <li>Crie uma conta em <a href="https://www.themoviedb.org/signup" target="_blank" rel="noopener">themoviedb.org</a> e confirme o e-mail.</li>
       <li>Abra <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Configurações, API</a> e peça uma chave de uso pessoal.</li>

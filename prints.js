@@ -214,11 +214,15 @@ function likeness(a, b) {
   return total ? 2 * same / total : 0;
 }
 
-// Uma pergunta só para todos os nomes: o AniList limita os pedidos por minuto.
+// Um nome de cada vez. Só vai atrás dos nomes traduzidos quando a busca simples não acha.
 async function searchAnimes(names) {
-  const d = await anilist(`query(${names.map((_, k) => `$q${k}:String`).join(',')}){${names.map((_, k) =>
-    `a${k}:Page(perPage:3){media(search:$q${k},type:ANIME,isAdult:false){${ANIME_FIELDS}}}`).join(' ')}}`, Object.fromEntries(names.map((n, k) => [`q${k}`, n])));
-  return names.map((_, k) => d[`a${k}`].media.map(animeResult));
+  const all = [];
+  for (const name of names) {
+    const quick = await searchDrawn(name, true, true);
+    all.push(quick.length ? quick : await searchAnime(name));
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return all;
 }
 
 // Um catálogo ocupado costuma responder na segunda vez.
@@ -238,7 +242,7 @@ async function searchNames(names) {
     worked++;
     for (const r of results.slice(0, 8)) {
       if (!r.title) continue;
-      const like = Math.max(likeness(name, r.title), likeness(name, r.original || ''));
+      const like = Math.max(likeness(name, r.title), likeness(name, r.original || ''), ...(r.names || []).map((n) => likeness(name, n)));
       if (like < 0.72) continue;
       const score = like - rank * 0.03;
       if (!best.has(r.id) || best.get(r.id).score < score) best.set(r.id, { score, r, name });

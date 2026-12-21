@@ -305,7 +305,7 @@ function readOutside(files) {
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function pickExact(results, entry) {
-  const same = results.filter((r) => [r.title, r.original].some((t) => t && fold(t) === fold(entry.title)));
+  const same = results.filter((r) => [r.title, r.original, ...(r.names || [])].some((t) => t && fold(t) === fold(entry.title)));
   if (entry.year) return same.find((r) => Math.abs((r.year || 0) - entry.year) <= 1) || null;
   return same[0] || null;
 }
@@ -319,7 +319,7 @@ async function resolveEntry(entry) {
     return hit || pickExact(await searchBooks(`${entry.title} ${entry.author}`), { ...entry, year: null });
   }
   if (type === 'anime') {
-    await pause(2100); // o AniList aceita cerca de 30 pedidos por minuto
+    await pause(400);
     return pickExact(await search.anime(entry.title), entry);
   }
   if (tmdbKey) {
@@ -349,13 +349,18 @@ async function resolveEntry(entry) {
   return pickExact(await search.serie(entry.title), entry);
 }
 
+// O MyAnimeList dá o número de cada anime, e o Wikidata sabe qual é ele no nosso catálogo.
 async function resolveMal(entries) {
   const found = new Map();
-  const codes = entries.map((e) => Number(e.ids.mal)).filter(Boolean);
-  for (let k = 0; k < codes.length; k += 50) {
-    const d = await anilist(`query($ids:[Int]){Page(perPage:50){media(idMal_in:$ids,type:ANIME){idMal ${ANIME_FIELDS}}}}`, { ids: codes.slice(k, k + 50) });
-    d.Page.media.forEach((m) => found.set(m.idMal, animeResult(m)));
-    await pause(2100);
+  const byCode = new Map(entries.filter((e) => Number(e.ids.mal)).map((e) => [Number(e.ids.mal), e]));
+  const codes = [...byCode.keys()];
+  for (let k = 0; k < codes.length; k += 120) {
+    const rows = await wikidataRows(`SELECT ?a ?b WHERE { VALUES ?a { ${codes.slice(k, k + 120).map((n) => `"${n}"`).join(' ')} } ?x wdt:P4086 ?a ; wdt:P5732 ?b }`, 20000);
+    // Temporada partida em duas: fica com a primeira.
+    for (const { a, b } of rows.filter((r) => /^\d+$/.test(r.b)).sort((x, y) => x.b - y.b)) {
+      const entry = byCode.get(Number(a));
+      if (entry && !found.has(Number(a))) found.set(Number(a), { id: `bangumi:${b}`, type: 'anime', title: entry.title });
+    }
   }
   return found;
 }
@@ -491,7 +496,7 @@ async function runImport() {
     try {
       match = animes.get(Number(entry.ids.mal)) || await resolveEntry(entry);
       if (match && [...items, ...added].some((i) => sameTitle(i, match))) { kept++; continue; }
-      if (match && /^(tvmaze|tmdb-tv|tmdb-movie):/.test(match.id)) extra = await fetchProgress(match.id);
+      if (match && needsDetails(match)) extra = await fetchProgress(match.id);
       if (match && entry.netflix && entry.type === 'serie') await nameNetflix(entry, match.id);
       if (entry.pages) extra = { seasons: [{ n: 1, count: entry.pages }] };
     } catch {

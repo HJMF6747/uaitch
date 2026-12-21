@@ -41,6 +41,7 @@ const GENRES = {
   Psychological: 'Psicológico', Romance: 'Romance', 'Science-Fiction': 'Ficção científica', 'Sci-Fi': 'Ficção científica',
   'Slice of Life': 'Cotidiano', Sports: 'Esporte', Supernatural: 'Sobrenatural', Thriller: 'Suspense', War: 'Guerra', Western: 'Faroeste',
   Children: 'Infantil', Espionage: 'Espionagem', Legal: 'Tribunal', Anime: 'Anime', Mecha: 'Mecha', 'Mahou Shoujo': 'Garotas mágicas',
+  School: 'Escola', Cooking: 'Culinária',
 };
 
 const genreName = (g) => (Object.hasOwn(GENRES, g) ? GENRES[g] : g);
@@ -79,7 +80,7 @@ function cleanId(raw) {
   const id = String(plain(raw)).slice(0, 300);
   if (!id) return `manual:${crypto.randomUUID()}`;
   // O número vai no endereço do catálogo: qualquer outra coisa ali não é de confiança.
-  return /^(tvmaze|anilist|anilist-manga|openlibrary|isbn|wikipedia|tmdb-tv|tmdb-movie):(?!\d+$)/.test(id) ? `manual:${id}` : id;
+  return /^(tvmaze|bangumi|wikidata|anilist|anilist-manga|openlibrary|isbn|wikipedia|tmdb-tv|tmdb-movie):(?!\d+$)/.test(id) ? `manual:${id}` : id;
 }
 
 function cleanSeasons(raw) {
@@ -470,58 +471,242 @@ async function getJSON(url, options) {
   return r.json();
 }
 
-const ANIME_FIELDS = 'id title{romaji english} description(asHtml:false) episodes status format startDate{year} coverImage{large} nextAiringEpisode{episode airingAt} duration genres externalLinks{site type}';
-// O AniList mistura serviços do mundo todo; estes são os que operam no Brasil.
-const BR_STREAMING = ['Crunchyroll', 'Netflix', 'Amazon Prime Video', 'Disney Plus', 'HBO Max', 'Max'];
-
-async function anilist(query, variables) {
-  const r = await getJSON('https://graphql.anilist.co', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ query, variables }),
-  });
-  return r.data;
-}
-
-// As sinopses do TVmaze e do AniList vêm com HTML. Só o texto interessa; nada ali é executado.
+// As sinopses do TVmaze vêm com HTML. Só o texto interessa; nada ali é executado.
 const plainText = (html) => (html ? new DOMParser().parseFromString(String(html).replace(/<br\s*\/?>|<\/p>/gi, ' '), 'text/html').body.textContent.replace(/\s+/g, ' ').trim() : '');
 
-function animeProgress(m) {
-  const ended = m.status === 'FINISHED' || m.status === 'CANCELLED';
-  let count = m.episodes ?? null;
-  if (m.nextAiringEpisode) count = m.nextAiringEpisode.episode - 1;
-  else if (m.status === 'NOT_YET_RELEASED') count = 0;
-  const n = m.nextAiringEpisode;
-  return {
-    seasons: [{ n: 1, count }], ended, synced: Date.now(), meta: true,
-    next: n ? { t: n.airingAt * 1000, s: 1, e: n.episode, exact: true } : null,
-    runtime: m.duration, genres: m.genres || [], about: plainText(m.description),
-    where: BR_STREAMING.filter((s) => m.externalLinks?.some((l) => l.type === 'STREAMING' && l.site === s)).join(', '),
-  };
-}
-
-/* Mangás, manhwas e manhuas também são do AniList. Enquanto a obra não termina, ele não diz quantos capítulos saíram. */
-const MANGA_FIELDS = 'id title{romaji english} description(asHtml:false) chapters volumes status countryOfOrigin startDate{year} coverImage{large} genres staff(perPage:1,sort:RELEVANCE){nodes{name{full}}}';
-
-function mangaProgress(m) {
-  return {
-    seasons: [{ n: 1, count: m.chapters || null }], ended: m.status === 'FINISHED' || m.status === 'CANCELLED', synced: Date.now(), meta: true,
-    next: null, genres: m.genres || [], about: plainText(m.description), volumes: m.volumes || null, author: m.staff?.nodes?.[0]?.name?.full || '',
-  };
-}
-
-const mangaResult = (m) => ({
-  id: `anilist-manga:${m.id}`, type: { KR: 'manhwa', CN: 'manhua', TW: 'manhua' }[m.countryOfOrigin] || 'manga',
-  title: m.title.english || m.title.romaji, original: m.title.romaji, year: m.startDate?.year || null, poster: m.coverImage?.large,
-  ...mangaProgress(m),
+/* Animes, mangás, manhwas e manhuas vêm do Bangumi (CC BY-SA). Ele guarda tudo em japonês e chinês:
+   os nomes em português e inglês vêm do Wikidata (CC0), que também sabe o número de cada obra em um e no outro. */
+const bangumi = (path, body) => getJSON(`https://api.bgm.tv/v0/${path}`, body && {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
 });
 
+async function wikidataRows(query, wait = 6000) {
+  const r = await getJSON(`https://query.wikidata.org/sparql?${new URLSearchParams({ format: 'json', query })}`, { signal: AbortSignal.timeout(wait) });
+  return r.results.bindings.map((row) => Object.fromEntries(Object.entries(row).map(([k, x]) => [k, x.value])));
+}
+
+const FROM_CHINESE = {
+  战斗: 'Action', 热血: 'Action', 冒险: 'Adventure', 喜剧: 'Comedy', 搞笑: 'Comedy', 恋爱: 'Romance', 爱情: 'Romance', 奇幻: 'Fantasy', 魔幻: 'Fantasy',
+  科幻: 'Sci-Fi', 悬疑: 'Mystery', 推理: 'Mystery', 恐怖: 'Horror', 惊悚: 'Thriller', 运动: 'Sports', 日常: 'Slice of Life', 历史: 'History', 战争: 'War',
+  音乐: 'Music', 机战: 'Mecha', 萝卜: 'Mecha', 魔法少女: 'Mahou Shoujo', 犯罪: 'Crime', 心理: 'Psychological', 剧情: 'Drama', 超自然: 'Supernatural', 灵异: 'Supernatural',
+  校园: 'School', 美食: 'Cooking',
+};
+
+// A ficha do Bangumi é uma lista de campos; alguns têm um valor só, outros vários.
+const cardField = (m, ...keys) => (Array.isArray(m.infobox) ? m.infobox : []).filter((x) => keys.includes(x.key))
+  .flatMap((x) => (Array.isArray(x.value) ? x.value.map((v) => v?.v) : [x.value])).filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim());
+const dayIn = (text) => { const d = /(\d{4})\D{1,3}(\d{1,2})\D{1,3}(\d{1,2})/.exec(text || ''); return d ? `${d[1]}-${d[2].padStart(2, '0')}-${d[3].padStart(2, '0')}` : ''; };
+const yearIn = (text) => Number(/(?:18|19|20)\d\d/.exec(text || '')?.[0]) || null;
+const localDay = (t = Date.now()) => new Date(t).toLocaleDateString('sv-SE');
+const isLatin = (s) => /[a-z]{2}/i.test(s) && /^[\p{Script=Latin}\p{N}\p{P}\p{S}\p{M}\s]+$/u.test(s);
+const squash = (s) => fold(s).replace(/[^\p{L}\p{N}]/gu, '');
+const tagsOf = (m) => [...(m.meta_tags || []), ...(m.tags || []).slice(0, 12).map((t) => t.name)];
+
+// Cada temporada é um título. O número dela nem sempre vem no nome traduzido.
+function seasonLabel(m) {
+  const text = `${m.name} ${m.name_cn || ''}`;
+  if (/final season|最[终終]季/i.test(text)) return 'temporada final';
+  const n = /(?:season|シーズン)\s*(\d+)/i.exec(text)?.[1] || /(\d+)(?:st|nd|rd|th)\s+season/i.exec(text)?.[1] || /第\s*([\d二三四五六七八九])\s*[期季]/.exec(text)?.[1];
+  const number = Number(n) || ' 一二三四五六七八九'.indexOf(n || '一');
+  return number > 1 && number < 100 ? `${number}ª temporada` : '';
+}
+
+function nameOf(m, row, q = '') {
+  const tidy = (s) => (s || '').replace(/\s*\((anime|mang[aá]|manhwa|webtoon|s[ée]rie[^)]*|tv series[^)]*|temporada 1|season 1)\)$/i, '').replace(/,? season 1$/i, '').replace(/,? \(?season (\d+)\)?$/i, ', $1ª temporada').trim();
+  const labels = [tidy(row?.pt), tidy(row?.en)].filter(Boolean);
+  const own = [m.name, ...cardField(m, '别名', '英文名', '罗马名')].filter(isLatin);
+  const all = [...labels, ...own, ...(row?.alt || '').split('|').filter((s) => s.length > 6)];
+  const key = squash(q);
+  const title = (key && (all.find((s) => squash(s) === key) || all.find((s) => squash(s).includes(key))))
+    || labels[0] || own.find((s) => /\s/.test(s)) || own[0] || (m.name || m.name_cn).replace(/\s*-[^-a-z]+-/i, '');
+  const season = seasonLabel(m);
+  if (!season) return title;
+  const n = parseInt(season, 10);
+  const said = Number.isNaN(n) ? /final/i.test(title) : new RegExp(`(^|\\D)${n}(\\D|$)|${['', '', 'II', 'III', 'IV', 'V', 'VI'][n] || 'zzz'}$`).test(title);
+  return said ? title : `${title}, ${season}`;
+}
+
+const namesOf = (m, row) => [m.name, m.name_cn, ...cardField(m, '别名', '英文名', '罗马名'), row?.pt, row?.en, ...(row?.alt || '').split('|')].filter(Boolean);
+const genresOf = (m) => [...new Set(tagsOf(m).map((t) => (Object.hasOwn(FROM_CHINESE, t) ? FROM_CHINESE[t] : '')).filter(Boolean))].slice(0, 6);
+const coverOf = (m) => String(m.images?.common || m.images?.large || '').replace(/^http:/, 'https:');
+
+function animeResult(m, row, q) {
+  const end = dayIn(cardField(m, '播放结束', '放送结束')[0]);
+  const single = m.platform === '剧场版' && (m.eps || 1) === 1;
+  const ended = single || Boolean(end && end <= localDay());
+  const minutes = Number(/(\d+)\s*(?:分|min)/i.exec(cardField(m, '片长')[0] || '')?.[1]) || null;
+  return {
+    id: `bangumi:${m.id}`, type: 'anime', title: nameOf(m, row, q), original: m.name, names: namesOf(m, row), single,
+    year: yearIn(m.date) || yearIn(cardField(m, '放送开始', '上映年度')[0]), poster: coverOf(m), genres: genresOf(m),
+    ended, runtime: minutes, seasons: [{ n: 1, count: ended ? m.eps || m.total_episodes || null : null }],
+  };
+}
+
+const drawnType = (m) => (/\p{Script=Hangul}/u.test(m.name) || tagsOf(m).some((t) => /^(韩国|韩漫)$/.test(t)) ? 'manhwa'
+  : (m.meta_tags || []).some((t) => /^(中国|国漫|台湾|香港)$/.test(t)) ? 'manhua' : 'manga');
+
+function mangaResult(m, row, q) {
+  const tags = tagsOf(m);
+  const running = (m.meta_tags || []).includes('连载中');
+  const ended = !running && (tags.includes('已完结') || Boolean(dayIn(cardField(m, '连载结束', '结束')[0])));
+  // “179+21外传”: a história principal e os extras.
+  const extra = /^(\d+)\s*\+\s*(\d+)/.exec(cardField(m, '话数')[0] || '');
+  const chapters = extra ? Number(extra[1]) + Number(extra[2]) : m.eps || null;
+  const author = row?.who || (cardField(m, '作者', '原作', '脚本', '作画')[0] || '').split(/[→、,，/／（(]/)[0].trim();
+  return {
+    id: `bangumi:${m.id}`, type: drawnType(m), title: nameOf(m, row, q), original: m.name, names: namesOf(m, row),
+    year: yearIn(cardField(m, '连载开始', '开始')[0]) || yearIn(m.date), poster: coverOf(m), genres: genresOf(m), author, volumes: ended && m.volumes ? m.volumes : null,
+    // Enquanto a obra não termina, o número do catálogo pode ser velho: melhor não dizer do que dizer errado.
+    ended, seasons: [{ n: 1, count: ended ? chapters : null }], meta: true, synced: Date.now(), next: null,
+  };
+}
+
+const isAnime = (m) => m.type === 2 && !m.nsfw;
+// Fora romances, livros de arte e volumes soltos: “ONE PIECE (3)”.
+const isManga = (m) => m.type === 1 && !m.nsfw && m.platform === '漫画' && !/[（(]\d+[)）]$/.test(m.name);
+
+async function bangumiSearch(q, anime) {
+  const d = await bangumi('search/subjects?limit=20', { keyword: q, filter: { type: [anime ? 2 : 1], nsfw: false } });
+  return (Array.isArray(d.data) ? d.data : []).map((m) => ({ type: anime ? 2 : 1, ...m })).filter(anime ? isAnime : isManga);
+}
+
+const ANIME_KINDS = 'haswbstatement:P8729|P4086|P31=Q63952888|P31=Q100269041|P31=Q20650540';
+const MANGA_KINDS = 'haswbstatement:P31=Q21198342|P31=Q74262765|P31=Q8274|P31=Q21202185|P8731';
+const wikidataFind = async (q, kinds) => ((await wiki('www.wikidata.org', { list: 'search', srsearch: `${q} ${kinds}`, srlimit: '8' }, false)).query?.search || []).map((x) => x.title).filter((x) => /^Q\d+$/.test(x));
+
+// Nomes, autor e número no Bangumi, tudo numa pergunta só.
+const wikidataNames = (entities, codes) => (entities.length || codes.length ? wikidataRows(`SELECT ?x ?b (SAMPLE(?p) AS ?pt) (SAMPLE(?n) AS ?en) (GROUP_CONCAT(DISTINCT ?l;separator="|") AS ?alt) (GROUP_CONCAT(DISTINCT ?al;separator=", ") AS ?who) (MIN(YEAR(?d)) AS ?y) (GROUP_CONCAT(DISTINCT ?k;separator="|") AS ?kinds) (SAMPLE(?c) AS ?land) (SAMPLE(?w) AS ?page) (SAMPLE(?o) AS ?ja) WHERE {
+{ VALUES ?x { ${entities.map((x) => `wd:${x}`).join(' ')} } } UNION { VALUES ?z { ${codes.map((x) => `"${Number(x)}"`).join(' ')} } ?x wdt:P5732 ?z }
+OPTIONAL { ?x wdt:P5732 ?b } OPTIONAL { ?x wdt:P31 ?k }
+OPTIONAL { ?x rdfs:label ?p FILTER(LANG(?p)="pt-br" || LANG(?p)="pt") } OPTIONAL { ?x rdfs:label ?n FILTER(LANG(?n)="en") } OPTIONAL { ?x rdfs:label ?o FILTER(LANG(?o)="ja" || LANG(?o)="ko") }
+OPTIONAL { ?x skos:altLabel ?l FILTER(LANG(?l)="pt-br" || LANG(?l)="pt" || LANG(?l)="en") }
+OPTIONAL { ?x wdt:P50 ?a . ?a rdfs:label ?al FILTER(LANG(?al)="en") } OPTIONAL { ?x wdt:P577|wdt:P580 ?d } OPTIONAL { ?x wdt:P495 ?c }
+OPTIONAL { ?w schema:about ?x ; schema:isPartOf <https://en.wikipedia.org/> } } GROUP BY ?x ?b`) : Promise.resolve([]));
+
+// Mangá que só o Wikidata conhece. A capa sai da Wikipédia, quando tem.
+async function wikidataMangas(rows, q) {
+  const list = rows.filter((r) => /Q(21198342|74262765|8274|21202185)\b/.test(r.kinds || '') && (r.pt || r.en)).map((r) => ({
+    page: r.page ? decodeURIComponent(r.page.split('/wiki/')[1] || '').replace(/_/g, ' ') : '',
+    result: {
+      id: `wikidata:${r.x.split('/Q')[1]}`, type: /Q884$/.test(r.land || '') || /Q74262765/.test(r.kinds) ? 'manhwa' : /Q(148|865|8646)$/.test(r.land || '') ? 'manhua' : 'manga',
+      title: nameOf({ name: r.en || r.pt }, r, q), original: r.en || r.pt, names: namesOf({}, r), year: Number(r.y) || null, author: r.who || '',
+      poster: '', genres: [], ended: false, seasons: [{ n: 1, count: null }], meta: true,
+    },
+  }));
+  const pages = list.map((x) => x.page).filter(Boolean);
+  if (pages.length) {
+    try {
+      const d = await wiki('en.wikipedia.org', { titles: pages.join('|'), prop: 'pageimages', piprop: 'thumbnail', pithumbsize: '300', pilicense: 'any' });
+      for (const p of Object.values(d.query?.pages || {})) for (const x of list) if (x.page === p.title) x.result.poster = p.thumbnail?.source || '';
+    } catch { /* sem capa */ }
+  }
+  return list.map((x) => x.result);
+}
+
+// Só o que tem a ver com o que foi digitado, com o nome igual na frente e, depois, o mais conhecido.
+function rankDrawn(list, q) {
+  const words = fold(q).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1);
+  const key = squash(q);
+  return list.map((x, k) => {
+    const names = x.r.names.map(squash);
+    const all = names.join(' ');
+    const hits = words.filter((w) => all.includes(w)).length;
+    return { ...x, k, fits: all.includes(key) || (words.length > 0 && hits / words.length > 0.6), rank: names.includes(key) ? 0 : names.some((n) => n.startsWith(key)) ? 1 : 2 };
+  }).filter((x) => x.fits).sort((a, b) => a.rank - b.rank || b.fame - a.fame || a.k - b.k).map((x) => x.r);
+}
+
+async function searchDrawn(q, anime, quick = false) {
+  const read = anime ? animeResult : mangaResult;
+  const [main, more] = await Promise.allSettled([bangumiSearch(q, anime), quick ? [] : wikidataFind(q, anime ? ANIME_KINDS : MANGA_KINDS)]);
+  let subjects = [...(main.value || [])];
+  let rows = [];
+  if (!quick) try { rows = await wikidataNames(more.value || [], subjects.map((m) => m.id)); } catch { /* sem os nomes traduzidos */ }
+  if (main.status === 'rejected' && !rows.length) throw main.reason;
+  // O Wikidata conhece a obra, mas não o número dela no Bangumi: procura pelo nome original.
+  await Promise.allSettled(rows.filter((r) => !r.b && r.ja && (more.value || []).includes(r.x.split('/').at(-1))).slice(0, 3).map(async (r) => {
+    const bare = r.ja.replace(/\s*[（(][^)）]*[)）]$/, '');
+    const same = (await bangumiSearch(bare, anime)).filter((m) => [m.name, ...cardField(m, '别名')].some((n) => squash(n) === squash(bare)));
+    // Anime e regravação têm o mesmo nome: o ano separa.
+    const m = same.find((x) => read(x).year === Number(r.y)) || (r.y && anime ? null : same[0]);
+    if (!m) return;
+    r.b = String(m.id);
+    if (!subjects.some((x) => x.id === m.id)) subjects.push(m);
+  }));
+  const known = new Set(subjects.map((m) => String(m.id)));
+  const missing = [...new Set(rows.map((r) => r.b).filter((b) => /^\d+$/.test(b || '') && !known.has(b)))].slice(0, 6);
+  const others = await Promise.allSettled(missing.map((b) => bangumi(`subjects/${b}`)));
+  subjects = [...subjects, ...others.map((x) => x.value).filter((m) => m && (anime ? isAnime : isManga)(m))];
+  const rowOf = (m) => rows.find((r) => r.b === String(m.id));
+  const list = subjects.map((m) => ({ r: read(m, rowOf(m), q), fame: m.rating?.total || 0 }))
+    // Quadrinho de outros países só entra com o nome certinho.
+    .filter(({ r }, k) => anime || !tagsOf(subjects[k]).some((t) => /^(欧美|美国|美漫)$/.test(t)) || r.names.some((n) => squash(n) === squash(q)));
+  if (!anime) {
+    const same = (r) => list.some((x) => x.r.type === r.type && x.r.names.some((n) => r.names.some((m) => squash(m) === squash(n))));
+    list.push(...(await wikidataMangas(rows.filter((r) => !r.b), q)).filter((r) => !same(r)).map((r) => ({ r, fame: 0 })));
+  }
+  return rankDrawn(list, q);
+}
+
+async function searchAnime(q) {
+  const list = await searchDrawn(q, true);
+  if (list.length) return list.slice(0, 12);
+  // O nome brasileiro às vezes só está na ficha do mangá: “Ataque dos Titãs”. Procura de novo pelo nome de lá.
+  try {
+    const [row] = await wikidataNames((await wikidataFind(q, MANGA_KINDS)).slice(0, 1), []);
+    if (row?.en && squash(row.en) !== squash(q)) return (await searchDrawn(row.en, true)).slice(0, 12);
+  } catch { /* fica sem achar */ }
+  return [];
+}
+
 async function searchManga(q, type) {
-  const d = await anilist(`query($q:String){Page(perPage:20){media(search:$q,type:MANGA,isAdult:false,format_not:NOVEL,sort:SEARCH_MATCH){${MANGA_FIELDS}}}}`, { q });
-  const list = d.Page.media.map(mangaResult);
+  const list = await searchDrawn(q, false);
   // Muita gente confunde mangá com manhwa: mostra os dois, com o tipo escolhido na frente.
   const wanted = (r) => r.type === type || (type === 'manhwa' && r.type === 'manhua');
   return [...list.filter(wanted), ...list.filter((r) => !wanted(r))].slice(0, 12);
+}
+
+async function bangumiProgress(ref) {
+  const m = await bangumi(`subjects/${ref}`);
+  if (m.type === 1) {
+    const { year, poster, genres, author, volumes, ended, seasons } = mangaResult(m);
+    return { year, poster, genres, author, volumes, synced: Date.now(), meta: true, ...(ended && { ended, seasons }) };
+  }
+  const { year, poster, genres, single, runtime, ended: over, seasons } = animeResult(m);
+  const common = { year, poster, genres, single, synced: Date.now(), meta: true };
+  if (tmdbKey) {
+    // Onde assistir no Brasil, só com a chave da pessoa.
+    try {
+      const hit = await animeOnTmdb({ title: m.name, year, single });
+      if (hit) common.where = placesHere((await tmdb(`${single ? 'movie' : 'tv'}/${hit.id}/watch/providers`)).results);
+    } catch { /* fica como estava */ }
+  }
+  if (single) return { ...common, runtime, ended: true, next: null };
+
+  // Só o fim da lista importa: “One Piece” tem mais de mil.
+  let offset = Math.max(0, (m.eps || 0) - 60);
+  const page = () => bangumi(`episodes?subject_id=${ref}&type=0&limit=100&offset=${offset}`);
+  let got = await page();
+  if (got.total > offset + 100) {
+    offset = got.total - 100;
+    got = await page();
+  }
+  const list = (got.data || []).map((e, k) => ({ n: offset + k + 1, day: dayIn(e.airdate), seconds: e.duration_seconds }));
+  const today = localDay();
+  const aired = list.findLast((e) => e.day && e.day <= today);
+  const coming = list.find((e) => e.day > today) || (!list.length && dayIn(m.date) > today ? { n: 1, day: dayIn(m.date) } : null);
+  const started = dayIn(m.date) && dayIn(m.date) <= today;
+  let count = over ? seasons[0].count : aired ? aired.n : offset || (started ? null : 0);
+  // Obra antiga, sem data em cada episódio: já saiu tudo.
+  const old = !over && !aired && !coming && started && Date.now() - Date.parse(dayIn(m.date)) > 400 * 864e5;
+  if (old) count = m.eps || null;
+  const ended = over || Boolean(old && m.eps) || Boolean(!coming && m.eps && count >= m.eps && aired && Date.now() - Date.parse(aired.day) > 45 * 864e5);
+  const seconds = list.find((e) => e.seconds > 0)?.seconds;
+  // Sem a duração na ficha, episódio de TV tem uns 24 minutos, menos os curtinhos.
+  const usual = m.platform === 'TV' && !tagsOf(m).some((t) => /^(短片|泡面番|泡面)$/.test(t)) ? 24 : null;
+  return {
+    ...common, ended, seasons: [{ n: 1, count }], runtime: seconds ? Math.max(1, Math.round(seconds / 60)) : runtime || usual,
+    next: !ended && coming ? { t: new Date(`${coming.day}T23:59:00`).getTime(), s: 1, e: coming.n, exact: false } : null,
+  };
 }
 
 /* Livros: Open Library, da mesma turma do Internet Archive. */
@@ -625,14 +810,15 @@ function tmdbResult(kind, r) {
   };
 }
 
+const placesHere = (all) => (all?.BR?.flatrate || []).map((p) => p.provider_name).filter((n) => !/with ads|com anúncios|channel/i.test(n)).slice(0, 8).join(', ');
+
 async function tmdbProgress(kind, ref) {
   const d = await tmdb(`${kind}/${ref}`, { append_to_response: 'watch/providers' });
-  const providers = d['watch/providers']?.results?.BR?.flatrate || [];
   const { title, year, poster, about } = tmdbResult(kind, d);
   const common = {
     title, year, poster, about, synced: Date.now(), meta: true,
     genres: (d.genres || []).map((g) => g.name),
-    where: providers.map((p) => p.provider_name).filter((n) => !/with ads|com anúncios|channel/i.test(n)).slice(0, 8).join(', '),
+    where: placesHere(d['watch/providers']?.results),
   };
   if (kind === 'movie') return { ...common, runtime: d.runtime || null, ended: true, next: null };
 
@@ -655,13 +841,7 @@ async function tmdbProgress(kind, ref) {
 // Conta só os episódios que já foram ao ar.
 async function fetchProgress(id) {
   const [source, ref] = id.split(':');
-  if (source === 'anilist') {
-    const d = await anilist(`query($id:Int){Media(id:$id){${ANIME_FIELDS}}}`, { id: Number(ref) });
-    return animeProgress(d.Media);
-  }
-  if (source === 'anilist-manga') {
-    return mangaProgress((await anilist(`query($id:Int){Media(id:$id){${MANGA_FIELDS}}}`, { id: Number(ref) })).Media);
-  }
+  if (source === 'bangumi') return bangumiProgress(ref);
   if (source === 'tmdb-tv' || source === 'tmdb-movie') return tmdbProgress(source.slice(5), ref);
   if (source !== 'tvmaze') return {};
   const show = await getJSON(`https://api.tvmaze.com/shows/${ref}?embed=episodes`);
@@ -702,12 +882,12 @@ async function fetchEpisodes(id, season) {
   return null;
 }
 
-/* A sinopse sai no idioma do aparelho. TVmaze e AniList só têm em inglês e o TMDB daqui grava em português;
+/* A sinopse sai no idioma do aparelho. O TVmaze só tem em inglês, o Bangumi em chinês, e o TMDB daqui grava em português;
    quando não bate, procura no TMDB (com chave) e na Wikipédia daquele idioma. O que achar fica guardado no aparelho,
    fora das listas, pra não repetir a busca. */
 const deviceLang = () => (/^[a-z]{2,3}(-[a-z0-9]+)*$/i.test(navigator.language || '') ? navigator.language : 'pt-BR');
 const baseLang = (lang = deviceLang()) => lang.split('-')[0].toLowerCase();
-const catalogLang = (i) => (/^(tvmaze|anilist|anilist-manga|openlibrary):/.test(i.id) ? 'en' : 'pt-BR');
+const catalogLang = (i) => (/^(tvmaze|anilist|anilist-manga|openlibrary|wikidata):/.test(i.id) ? 'en' : i.id.startsWith('bangumi:') ? 'zh' : 'pt-BR');
 // O texto que veio junto com o título, se já estiver no idioma do aparelho.
 const readyAbout = (i) => (i.about && baseLang(catalogLang(i)) === baseLang() ? i.about : '');
 
@@ -729,13 +909,25 @@ function keepAbouts() {
   remember(ABOUT_KEY, JSON.stringify(good.slice(-ABOUT_KEPT).map(([id, x]) => [id, x.text, x.lang])));
 }
 
-const firstSeason = (title) => title.replace(/[\s:]+(\d+(st|nd|rd|th) season|(the )?final season|season \d+|part \d+|cour \d+|[2-9]|I{2,3}|IV)\b.*$/i, '');
+const firstSeason = (title) => title.replace(/\s*第\s*[\d二三四五六七八九]\s*[期季].*$/, '').replace(/[\s:,]+(\d+(st|nd|rd|th) season|\d+ª temporada|temporada final|(the )?final season|season \d+|part \d+|cour \d+|[2-9]|I{2,3}|IV)\b.*$/i, '');
 
 async function tmdbOverview(kind, ref, lang) {
   const d = await tmdb(`${kind}/${ref}`, { language: lang, append_to_response: 'translations' });
   if (d.overview) return d.overview;
   // Sem texto pro país (pt-BR), serve o de outro país com o mesmo idioma (pt-PT).
   return d.translations?.translations?.find((x) => x.iso_639_1 === baseLang(lang) && x.data?.overview)?.data.overview || '';
+}
+
+// O TMDB junta todas as temporadas na série que começou antes.
+async function animeOnTmdb(i) {
+  const kind = i.single ? 'movie' : 'tv';
+  const year = (r) => Number((r.first_air_date || r.release_date || '').slice(0, 4));
+  // 16 é animação: evita trocar o anime pela versão com atores.
+  const anime = async (query, fits) => (await tmdb(`search/${kind}`, { query, language: deviceLang() })).results
+    .find((r) => r.original_language === 'ja' && r.genre_ids?.includes(16) && fits(r));
+  const hit = await anime(i.title, (r) => !i.year || Math.abs(year(r) - i.year) <= 1);
+  const first = firstSeason(i.title);
+  return hit || i.single || first === i.title ? hit : anime(first, (r) => !i.year || year(r) <= i.year);
 }
 
 async function tmdbAbout(i) {
@@ -746,23 +938,13 @@ async function tmdbAbout(i) {
     const hit = await findOnTmdb(i);
     return hit ? tmdbOverview('tv', hit.id.split(':')[1], deviceLang()) : '';
   }
-  if (source !== 'anilist') return '';
-  const kind = i.single ? 'movie' : 'tv';
-  const year = (r) => Number((r.first_air_date || r.release_date || '').slice(0, 4));
-  // 16 é animação: evita trocar o anime pela versão com atores.
-  const anime = async (query, fits) => (await tmdb(`search/${kind}`, { query, language: deviceLang() })).results
-    .find((r) => r.original_language === 'ja' && r.genre_ids?.includes(16) && fits(r));
-  let hit = await anime(i.title, (r) => !i.year || Math.abs(year(r) - i.year) <= 1);
-  if (!hit && !i.single) {
-    // O AniList separa cada temporada; o TMDB junta todas na série que começou antes.
-    const first = firstSeason(i.title);
-    if (first !== i.title) hit = await anime(first, (r) => !i.year || year(r) <= i.year);
-  }
-  return hit ? hit.overview || tmdbOverview(kind, hit.id, deviceLang()) : '';
+  if (!['bangumi', 'anilist'].includes(source) || isReading(i)) return '';
+  const hit = await animeOnTmdb(i);
+  return hit ? hit.overview || tmdbOverview(i.single ? 'movie' : 'tv', hit.id, deviceLang()) : '';
 }
 
 let wikiPause = 3000;
-async function wiki(host, params) {
+async function wiki(host, params, patient = true) {
   const url = `https://${host}/w/api.php?${new URLSearchParams({ action: 'query', format: 'json', origin: '*', ...params })}`;
   const ask = async () => {
     const r = await getJSON(url);
@@ -771,7 +953,7 @@ async function wiki(host, params) {
     return r;
   };
   try { return await ask(); } catch (e) {
-    if (e.status !== 429) throw e;
+    if (e.status !== 429 || !patient) throw e;
     // Limite de consultas por minuto: espera um cadim e tenta só mais uma vez.
     await new Promise((ok) => setTimeout(ok, wikiPause));
     return ask();
@@ -794,23 +976,25 @@ async function wikiNamed(lang, name, fits) {
   return Object.values(query?.pages || {}).sort((a, b) => a.index - b.index)
     .find((p) => same(p) && p.pageprops?.disambiguation === undefined && fits(p.extract || ''))?.extract.trim() || '';
 }
-const wikiAnime = (lang, name, exact = false) => wikiNamed(lang, exact ? name : firstSeason(name), (text) => /anim[eé]|mang[aá]|manhwa|manhua|webtoon|light novel|アニメ|漫画/i.test(text));
+const wikiAnime = (lang, name, exact = false) => wikiNamed(lang, exact ? name : firstSeason(name), (text) => /anim[eé]|mang[aá]|manhwa|manhua|webtoon|light novel|アニメ|漫画/i.test(text)
+  // “Frieren” também é o nome da personagem, e a página dela conta outra coisa.
+  && !/personage[mn]|personaje|fictional character|protagonist/i.test(text.slice(0, 220)));
 
 // O Wikidata guarda o número de cada título nos catálogos: leva à página certa sem adivinhar pelo nome.
-const WIKIDATA_IDS = { tvmaze: 'P8600', anilist: 'P8729', 'anilist-manga': 'P8731', openlibrary: 'P648', 'tmdb-tv': 'P4983', 'tmdb-movie': 'P4947' };
+const WIKIDATA_IDS = { tvmaze: 'P8600', bangumi: 'P5732', anilist: 'P8729', 'anilist-manga': 'P8731', openlibrary: 'P648', 'tmdb-tv': 'P4983', 'tmdb-movie': 'P4947' };
 async function wikiAbout(i) {
   const [source, ref] = i.id.split(':');
   const lang = baseLang();
   if (!/^\d+$/.test(ref)) return '';
-  if (source === 'anilist' || source === 'anilist-manga') {
+  if (/^(bangumi|wikidata|anilist|anilist-manga)$/.test(source)) {
     // A página costuma ser do mangá, sem ligação com o número do anime. O nome resolve, se o texto for mesmo de anime.
     // No mangá o número faz parte do nome (“Kaiju No. 8”); no anime costuma ser a temporada.
-    const exact = source === 'anilist-manga';
+    const exact = source === 'anilist-manga' || isReading(i);
     const text = await wikiAnime(lang, i.title, exact);
     if (text) return text;
-    const { romaji, english } = (await anilist('query($id:Int){Media(id:$id){title{romaji english}}}', { id: Number(ref) })).Media.title || {};
-    for (const name of new Set([romaji, english])) {
-      const other = name && name !== i.title ? await wikiAnime(lang, name, exact) : '';
+    const others = source === 'bangumi' ? cardField(await bangumi(`subjects/${ref}`), '别名', '英文名', '罗马名').filter((s) => isLatin(s) && s.length > 3) : [];
+    for (const name of new Set(others.slice(0, 3))) {
+      const other = name !== i.title ? await wikiAnime(lang, name, exact) : '';
       if (other) return other;
     }
   }
@@ -823,8 +1007,8 @@ async function wikiAbout(i) {
   }
   if (source === 'wikipedia') {
     title = firstPage(await wiki('pt.wikipedia.org', { prop: 'langlinks', lllang: lang, pageids: ref }))?.langlinks?.[0]?.['*'];
-  } else if (WIKIDATA_IDS[source]) {
-    const entity = (await wiki('www.wikidata.org', { list: 'search', srsearch: `haswbstatement:${WIKIDATA_IDS[source]}=${source === 'openlibrary' ? `OL${ref}W` : ref}`, srlimit: '1' })).query?.search?.[0]?.title;
+  } else if (WIKIDATA_IDS[source] || source === 'wikidata') {
+    const entity = source === 'wikidata' ? `Q${ref}` : (await wiki('www.wikidata.org', { list: 'search', srsearch: `haswbstatement:${WIKIDATA_IDS[source]}=${source === 'openlibrary' ? `OL${ref}W` : ref}`, srlimit: '1' })).query?.search?.[0]?.title;
     if (!entity) return '';
     const site = `${lang}wiki`;
     title = (await wiki('www.wikidata.org', { action: 'wbgetentities', ids: entity, props: 'sitelinks', sitefilter: site })).entities?.[entity]?.sitelinks?.[site]?.title;
@@ -837,13 +1021,13 @@ async function sourceAbout(i) {
   const [source, ref] = i.id.split(':');
   const lang = catalogLang(i);
   if (i.about) return { text: i.about, lang };
+  if (source === 'bangumi') return { text: String((await bangumi(`subjects/${ref}`)).summary || '').split(/\[简介原文\]/)[0].replace(/\s+/g, ' ').trim(), lang };
   if (source === 'wikipedia') return { text: await wikiIntro('pt', { pageids: ref }), lang };
   if (source === 'tvmaze') return { text: plainText((await getJSON(`https://api.tvmaze.com/shows/${ref}`)).summary), lang };
   if (source === 'openlibrary') {
     const { description: d } = await getJSON(`https://openlibrary.org/works/OL${ref}W.json`);
     return { text: String((typeof d === 'string' ? d : d?.value) || '').trim(), lang };
   }
-  if (source.startsWith('anilist')) return { text: plainText((await anilist('query($id:Int){Media(id:$id){description(asHtml:false)}}', { id: Number(ref) })).Media.description), lang };
   if (source.startsWith('tmdb-') && tmdbKey) return { text: await tmdbOverview(source.slice(5), ref, 'en-US'), lang: 'en' };
   return { text: '', lang };
 }
@@ -860,6 +1044,11 @@ async function fetchAbout(i) {
   for (const look of [tmdbAbout, wikiAbout]) {
     const text = await attempt(() => look(i));
     if (text) return { text: shorten(text), lang: deviceLang() };
+  }
+  // O Bangumi só tem em chinês: antes dele, mais gente lê em inglês.
+  if (/^(bangumi|wikidata):/.test(i.id) && baseLang() !== 'en') {
+    const text = await attempt(() => wikiAnime('en', i.title, isReading(i)));
+    if (text) return { text: shorten(text), lang: 'en' };
   }
   own ||= await attempt(() => sourceAbout(i));
   return { text: shorten(own?.text || ''), lang: own?.lang || '', retry };
@@ -897,35 +1086,119 @@ function translateHint(about) {
 function applyFresh(i, fresh) {
   const untouched = !i.where || i.where === i.whereAuto;
   const auto = fresh.where ?? i.whereAuto;
+  // Já leu mais do que o catálogo diz que existe: quem tá certo é a pessoa.
+  if (isReading(i) && fresh.seasons && i.ep > fresh.seasons[0].count) fresh = { ...fresh, seasons: i.seasons, ended: i.ended };
   Object.assign(i, cleanItem({ ...i, ...fresh, poster: fresh.poster || i.poster, where: untouched ? auto : i.where, whereAuto: auto }));
+}
+
+/* Até a versão 15 os animes e mangás vinham do AniList. Cada título passa sozinho pro catálogo novo, com tudo que a pessoa marcou.
+   O Wikidata sabe o número da mesma obra nos dois. "updated" não muda: outro aparelho pode ter coisa mais nova. */
+const MOVED_KEY = 'uaitch.troca';
+const fromAnilist = (i) => /^anilist(-manga)?:\d+$/.test(i.id);
+
+function moveItem(oldId, id, fresh) {
+  const i = find(oldId);
+  if (!i) return;
+  const twin = find(id);
+  const now = Date.now();
+  if (titleId === oldId) titleId = id;
+  if (editingId === oldId) editingId = id;
+  deleted[oldId] = now;
+  // Já foi tirado em outro aparelho, ou já está aqui com coisa mais nova.
+  const out = deleted[id] >= i.updated || twin?.updated >= i.updated;
+  items = items.filter((x) => x.id !== oldId && (out || x.id !== id));
+  if (out) return;
+  delete deleted[id];
+  const item = cleanItem({ ...i, id, about: '', ...fresh, updated: i.updated });
+  if (item) items.push(item);
+}
+
+async function leaveAnilist() {
+  let tried = {};
+  try { tried = JSON.parse(recall(MOVED_KEY)) || {}; } catch { /* primeira vez */ }
+  const old = items.filter((i) => fromAnilist(i) && !(Date.now() - tried[i.id] < 7 * 864e5));
+  if (!old.length) return;
+  const codes = new Map();
+  for (const [source, prop] of [['anilist', 'P8729'], ['anilist-manga', 'P8731']]) {
+    const refs = old.filter((i) => i.id.startsWith(`${source}:`)).map((i) => Number(i.id.split(':')[1]));
+    for (let k = 0; k < refs.length; k += 120) {
+      const rows = await wikidataRows(`SELECT ?a ?b WHERE { VALUES ?a { ${refs.slice(k, k + 120).map((n) => `"${n}"`).join(' ')} } ?x wdt:${prop} ?a ; wdt:P5732 ?b }`, 20000);
+      for (const { a, b } of rows) if (/^\d+$/.test(b)) codes.set(`${source}:${a}`, [...(codes.get(`${source}:${a}`) || []), b]);
+    }
+  }
+  await keepCopy('antes de trocar o catálogo');
+  for (const i of old) {
+    try {
+      const reading = isReading(i);
+      const read = reading ? mangaResult : animeResult;
+      const total = i.seasons[0].count;
+      const near = (r) => (total && r.seasons[0].count ? Math.abs(r.seasons[0].count - total) : 0);
+      const good = (m) => (reading ? isManga : isAnime)(m);
+      const sure = codes.get(i.id) || [];
+      let list = (await Promise.all(sure.map((b) => bangumi(`subjects/${b}`)))).filter(good).map((m) => read(m));
+      if (!list.length) {
+        // Sem o número: só vale com o mesmo nome, o mesmo ano e o mesmo tamanho.
+        list = (await searchDrawn(i.title, !reading)).filter((r) => r.id.startsWith('bangumi:') && r.single === (reading ? undefined : i.single)
+          && [r.title, ...r.names].some((n) => squash(n) === squash(i.title)) && i.year && r.year && Math.abs(r.year - i.year) <= (reading ? 1 : 0) && (reading || near(r) <= 1));
+        if (list.length > 1 && !reading) list = [];
+      }
+      const [hit] = list.sort((a, b) => near(a) - near(b));
+      if (hit) {
+        // Obra terminada já tem tudo certo: só muda a capa. As outras se atualizam agora.
+        let fresh = { poster: hit.poster };
+        if (!i.ended) {
+          fresh = await bangumiProgress(hit.id.split(':')[1]);
+          delete fresh.year;
+          delete fresh.where;
+        }
+        const count = fresh.seasons?.[0].count;
+        // O catálogo novo diz que tem menos do que a pessoa já viu: melhor não mexer.
+        if (count === undefined || count === null || (find(i.id)?.ep ?? 0) <= count) {
+          moveItem(i.id, hit.id, fresh);
+          save();
+        } else if (!reading && fresh.ended) {
+          // Lá era um título só e aqui a continuação é outro, como “One Piece” depois do 1155: termina um e segue no outro.
+          const next = await findSequel({ id: hit.id });
+          const more = next && await bangumiProgress(next.id.split(':')[1]);
+          const mine = find(i.id);
+          if (mine && more?.seasons?.[0].count >= mine.ep - count) {
+            const { status, ep, updated } = mine;
+            moveItem(i.id, hit.id, { ...fresh, status: 'done', season: 1, ep: count });
+            if (!find(next.id) && !(deleted[next.id] >= updated)) items.push(cleanItem({ ...next, ...more, status, ep: ep - count, updated }));
+            save();
+          }
+        }
+      }
+      if (find(i.id)) tried[i.id] = Date.now();
+      else delete tried[i.id];
+    } catch { /* internet ou catálogo falhou: tenta na próxima vez */ }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  remember(MOVED_KEY, JSON.stringify(tried));
+  render();
 }
 
 let refreshing = false;
 async function refreshAll(force = false) {
   if (refreshing || !navigator.onLine) return force && toast(refreshing ? 'Já tô conferino, espera um cadim.' : 'Cê tá sem internet.');
   const now = Date.now();
-  const due = items.filter((i) => isCatalog(i) && i.status !== 'dropped' && (tmdbKey || !i.id.startsWith('tmdb-'))
-    && (!i.meta || (i.id.startsWith('tmdb-') && now - i.synced > 30 * 864e5) || (!i.ended && (force || now - i.synced > 12 * 36e5 || (i.next && i.next.t < now && now - i.synced > 6e5)))));
+  if (items.some(fromAnilist)) {
+    refreshing = true;
+    try { await leaveAnilist(); } catch { /* fica pra próxima */ }
+    refreshing = false;
+  }
+  const due = items.filter((i) => fromCatalog(i) && i.status !== 'dropped' && (tmdbKey || !i.id.startsWith('tmdb-'))
+    && (!i.meta || (i.id.startsWith('tmdb-') && now - i.synced > 30 * 864e5) || (!i.ended && (force || now - i.synced > (isReading(i) ? 168 : 12) * 36e5 || (i.next && i.next.t < now && now - i.synced > 6e5)))));
   if (!due.length) return force && toast('Tá tudo em dia, sô!');
   refreshing = true;
   render();
   let failed = 0;
   const apply = (id, fresh) => { const i = find(id); if (i) applyFresh(i, fresh); };
 
-  for (const [source, type, fields, read] of [['anilist', 'ANIME', ANIME_FIELDS, animeProgress], ['anilist-manga', 'MANGA', MANGA_FIELDS, mangaProgress]]) {
-    const refs = due.filter((i) => i.id.startsWith(`${source}:`)).map((i) => Number(i.id.split(':')[1]));
-    for (let k = 0; k < refs.length; k += 50) {
-      const ids = refs.slice(k, k + 50);
-      try {
-        const d = await anilist(`query($ids:[Int]){Page(perPage:50){media(id_in:$ids,type:${type}){${fields}}}}`, { ids });
-        d.Page.media.forEach((m) => apply(`${source}:${m.id}`, read(m)));
-      } catch { failed += ids.length; }
-    }
-  }
   // O TVmaze aceita cerca de 20 pedidos a cada 10 segundos.
-  for (const { id } of due.filter((i) => !i.id.startsWith('anilist'))) {
+  for (const { id } of due) {
     try { apply(id, await fetchProgress(id)); } catch { failed++; }
-    await new Promise((r) => setTimeout(r, id.startsWith('tvmaze:') ? 600 : 100));
+    await new Promise((r) => setTimeout(r, id.startsWith('tvmaze:') ? 600 : id.startsWith('bangumi:') ? 300 : 100));
   }
 
   refreshing = false;
@@ -933,12 +1206,6 @@ async function refreshAll(force = false) {
   render();
   if (force) toast(failed ? `Num consegui conferir ${failed} título(s). Tente de novo mais tarde.` : 'Conferido! Tá tudo atualizado.');
 }
-
-const animeResult = (m) => ({
-  id: `anilist:${m.id}`, type: 'anime', title: m.title.english || m.title.romaji, original: m.title.romaji,
-  year: m.startDate?.year || null, poster: m.coverImage?.large, single: m.format === 'MOVIE',
-  ...animeProgress(m),
-});
 
 const search = {
   async serie(q) {
@@ -965,10 +1232,7 @@ const search = {
         year: Number(p.description.match(/\b(18|19|20)\d\d\b/)?.[0]) || null, poster: p.thumbnail?.source, ended: true,
       }));
   },
-  async anime(q) {
-    const d = await anilist(`query($q:String){Page(perPage:12){media(search:$q,type:ANIME,isAdult:false){${ANIME_FIELDS}}}}`, { q });
-    return d.Page.media.map(animeResult);
-  },
+  anime: searchAnime,
   manga: (q) => searchManga(q, 'manga'),
   manhwa: (q) => searchManga(q, 'manhwa'),
   livro: searchBooks,
@@ -1503,7 +1767,7 @@ async function openResult(result) {
   titleId = result.id;
   part = 0;
   showTitle();
-  if (!/^(tvmaze|tmdb-tv|tmdb-movie):/.test(result.id)) return;
+  if (!needsDetails(result)) return;
   // Completa com temporadas, duração e onde assistir.
   try {
     const fresh = await fetchProgress(result.id);
@@ -1566,7 +1830,7 @@ function renderTitle() {
       el('p', { className: 'meta', textContent: [TYPES[i.type], i.year].filter(Boolean).join(', ') }),
       i.author ? el('p', { className: 'meta', textContent: i.author }) : null,
       isReading(i) && (t || i.volumes) ? el('p', { className: 'meta', textContent: [t ? amount(i, t.total) : '', i.volumes ? `${i.volumes} volume${i.volumes > 1 ? 's' : ''}` : ''].filter(Boolean).join(', ') }) : null,
-      isReading(i) && isCatalog(i) ? el('p', { className: 'meta', textContent: i.ended ? 'Obra terminada' : 'Ainda saino capítulo' }) : null,
+      isReading(i) && fromCatalog(i) ? el('p', { className: 'meta', textContent: i.ended ? 'Obra terminada' : 'Ainda saino capítulo' }) : null,
       i.runtime ? el('p', { className: 'meta', textContent: i.single ? duration(i.runtime) : `Uns ${duration(i.runtime)} por episódio` }) : null,
       i.genres.length ? el('p', { className: 'meta', textContent: i.genres.map(genreName).join(', ') }) : null,
       i.where ? el('p', { className: 'meta', textContent: `${isReading(i) ? 'Onde lê' : 'Onde assistir'}: ${placesOf(i).length > 3 ? placesOf(i).join(', ') : i.where}` }) : null,
@@ -1713,19 +1977,24 @@ function renderEpisodes(i) {
     el('ul', { className: 'eps' }, ...rows));
 }
 
-// Cada temporada de anime é um título no AniList: terminou uma, já mostra a seguinte.
+// Cada temporada de anime é um título: terminou uma, já mostra a seguinte.
 const sequelCache = new Map();
+async function findSequel(i) {
+  const list = await bangumi(`subjects/${i.id.split(':')[1]}/subjects`);
+  const next = list.find((x) => x.relation === '续集' && x.type === 2);
+  if (!next) return null;
+  const [m, rows] = await Promise.all([bangumi(`subjects/${Number(next.id)}`), wikidataNames([], [next.id]).catch(() => [])]);
+  return isAnime(m) ? animeResult(m, rows[0]) : null;
+}
 function sequelButton(i) {
-  if (!i.id.startsWith('anilist:') || !(i.status === 'done' || atEnd(i))) return null;
+  if (!i.id.startsWith('bangumi:') || i.type !== 'anime' || !(i.status === 'done' || atEnd(i))) return null;
   if (!sequelCache.has(i.id)) {
     sequelCache.set(i.id, null);
-    anilist(`query($id:Int){Media(id:$id){relations{edges{relationType(version:2) node{type ${ANIME_FIELDS}}}}}}`, { id: Number(i.id.split(':')[1]) })
-      .then((d) => {
-        const next = d.Media.relations.edges.find((x) => x.relationType === 'SEQUEL' && x.node.type === 'ANIME');
-        if (!next) return;
-        sequelCache.set(i.id, animeResult(next.node));
-        if ($('titleDialog').open && titleId === i.id) render();
-      }, () => sequelCache.delete(i.id));
+    findSequel(i).then((next) => {
+      if (!next) return;
+      sequelCache.set(i.id, next);
+      if ($('titleDialog').open && titleId === i.id) render();
+    }, () => sequelCache.delete(i.id));
   }
   const next = sequelCache.get(i.id);
   return next ? el('button', { type: 'button', className: 'wide', textContent: `Tem continuação: ${next.title}`, onclick: () => openResult(next), 'data-act': 'continua' }) : null;
@@ -1856,7 +2125,7 @@ async function addItem(result, status) {
   renderResults();
   let extra = {};
   let failed = false;
-  if (/^(tvmaze|tmdb-tv|tmdb-movie):/.test(result.id)) {
+  if (needsDetails(result)) {
     try { extra = await fetchProgress(result.id); } catch { failed = true; }
   }
   busy.delete(result.id);
@@ -1893,8 +2162,11 @@ $('ratings').append(...RATINGS.map((text, n) =>
   el('label', {}, el('input', { type: 'radio', name: 'rating', value: String(n), 'aria-label': n ? `${n}, ${text}` : 'Sem nota' }), el('span', { textContent: n || '–' }))));
 
 const showRating = () => { $('ratingText').textContent = RATINGS[form.rating.value] || 'Sem nota'; };
-// Catálogos que mandam no total de episódios. O de livros fica de fora: lá a pessoa corrige.
-const isCatalog = (i) => /^(tvmaze|anilist|anilist-manga|tmdb-tv|tmdb-movie):/.test(i.id);
+// Catálogos que mandam no total de episódios. Os de leitura ficam de fora: lá a pessoa corrige.
+const isCatalog = (i) => /^(tvmaze|tmdb-tv|tmdb-movie):/.test(i.id) || (i.id.startsWith('bangumi:') && !isReading(i));
+const fromCatalog = (i) => isCatalog(i) || i.id.startsWith('bangumi:');
+// A busca traz só o básico desses; o resto vem ao abrir ou pôr na lista.
+const needsDetails = (r) => isCatalog(r);
 
 const eps = (n) => `${n} episódio${n === 1 ? '' : 's'}`;
 const seasonName = (n) => (n === 0 ? 'Especiais' : `Temporada ${n}`);
