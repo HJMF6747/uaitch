@@ -122,8 +122,12 @@ function cleanItem(raw) {
     rewatches: int(raw.rewatches, 0, 0),
     history: (Array.isArray(raw.history) ? raw.history : [])
       .filter((h) => date(h?.t))
-      .map((h) => ({ t: date(h.t), s: int(h.s, 0, null), e: int(h.e, 0, null), done: h.done === true }))
+      // "n" é quantos episódios, capítulos ou páginas a anotação andou; as antigas não têm.
+      .map((h) => ({ t: date(h.t), s: int(h.s, 0, null), e: int(h.e, 0, null), done: h.done === true, ...(int(h.n, 0, null) !== null && { n: int(h.n, 0, null) }) }))
       .slice(-3000),
+    // Na retrospectiva: títulos que a pessoa pôs (true) ou tirou (false) de cada ano.
+    recap: Object.fromEntries(Object.entries(raw.recap && typeof raw.recap === 'object' ? raw.recap : {})
+      .filter(([k, v]) => /^(19|20)\d\d$/.test(k) && typeof v === 'boolean').slice(0, 50)),
     meta: raw.meta === true,
     tags: [...new Set((Array.isArray(raw.tags) ? raw.tags : []).filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().slice(0, 40)))].slice(0, 30),
     // "2" é a nota da temporada 2; "2:5", do episódio 5 dela.
@@ -251,14 +255,19 @@ function progressText(i) {
   return isReading(i) || (i.type === 'anime' && i.seasons.length === 1) ? ep : `Temp. ${i.season}, ${ep.toLowerCase()}`;
 }
 
-function finish(i, record = true) {
+function finish(i, record = true, seen = seenCount(i)) {
   i.status = 'done';
-  if (record) i.history.push({ t: Date.now(), s: null, e: null, done: true });
   const last = i.seasons.findLast((s) => s.count);
   if (last && !i.single) {
     i.season = last.n;
     i.ep = last.count;
   }
+  if (record) note(i, seen, null, null, true);
+}
+
+// Anota no diário, com o tanto que andou desde "seen".
+function note(i, seen, s, e, done = false) {
+  i.history.push({ t: Date.now(), s, e, done, n: Math.max(0, seenCount(i) - seen) });
 }
 
 async function advance(id) {
@@ -294,7 +303,7 @@ async function advance(id) {
     } else {
       i.ep++;
     }
-    i.history.push({ t: Date.now(), s: i.season, e: i.ep, done: false });
+    i.history.push({ t: Date.now(), s: i.season, e: i.ep, done: false, n: 1 });
   }
   i.status = 'watching';
   i.updated = Date.now();
@@ -327,20 +336,25 @@ function markUntil(id, season, ep) {
   // O episódio já foi ao ar, mas o total guardado ainda era o antigo.
   if (s.count !== null && ep > s.count) s.count = ep;
 
+  const seen = seenCount(i);
   const started = i.ep > 0 || i.season !== i.seasons[0].n;
   if (started && season === i.season && ep === i.ep) {
-    const last = i.history.at(-1);
-    if (last?.s === season && last.e === ep) i.history.pop();
     const prev = i.seasons.findLast((x) => x.n < season && x.count);
     if (ep > 1 || !prev) i.ep = ep - 1;
     else { i.season = prev.n; i.ep = prev.count; }
+    // Marcou vários de uma vez e tirou só o último: a anotação encolhe em vez de sumir.
+    const last = i.history.at(-1);
+    if (last?.s === season && last.e === ep) {
+      if (last.n > 1) Object.assign(last, { s: i.season, e: i.ep, n: last.n - 1, done: false });
+      else i.history.pop();
+    }
     i.status = 'watching';
   } else {
     const forward = season > i.season || (season === i.season && ep > i.ep);
     i.season = season;
     i.ep = ep;
     if (forward) {
-      i.history.push({ t: Date.now(), s: season, e: ep, done: false });
+      note(i, seen, season, ep);
       if (i.status !== 'done') i.status = 'watching';
     } else i.status = 'watching';
   }
@@ -381,9 +395,10 @@ function markRead(id, ep, total) {
   const moved = ep !== i.ep;
   if (wasDone && !moved && s.count !== null) ep = s.count;
   const forward = moved && ep > i.ep;
+  const seen = seenCount(i);
   i.season = s.n;
   i.ep = s.count === null ? ep : Math.min(ep, s.count);
-  if (forward && i.ep) i.history.push({ t: Date.now(), s: s.n, e: i.ep, done: false });
+  if (forward && i.ep) note(i, seen, s.n, i.ep);
   i.updated = Date.now();
   if (atEnd(i) && i.ended) {
     finish(i, false);
@@ -1000,7 +1015,7 @@ function statsView() {
   const films = seen.filter(({ i }) => i.single).reduce((sum, x) => sum + x.n, 0);
   const rated = items.filter((i) => i.rating);
   const month = new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime();
-  const thisMonth = items.filter((i) => !isReading(i)).reduce((sum, i) => sum + i.history.filter((h) => h.t >= month && h.e !== null).length, 0);
+  const thisMonth = items.filter((i) => !isReading(i)).reduce((sum, i) => sum + i.history.filter((h) => h.t >= month && h.e !== null).reduce((n, h) => n + (h.n ?? 1), 0), 0);
   const tile = (value, label) => el('div', { className: 'tile' }, el('strong', { textContent: value }), el('span', { textContent: label }));
 
   const count = new Map();
@@ -1008,12 +1023,12 @@ function statsView() {
   const top = [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'pt-BR')).slice(0, 6);
   const hours = minutes / 60;
 
-  return [head('Seus números'),
+  return [head('Seus números', el('button', { type: 'button', className: 'primary', textContent: `Retrospectiva ${defaultRecapYear()}`, onclick: openRecap, 'data-act': 'recap' })),
     el('div', { className: 'tiles' }, ...[
       ...(watched.length ? [
       tile(hours >= 48 ? `${num(hours / 24, 1)} dias` : `${num(hours, 1)} h`, 'de tela, no total'),
-      tile(num(episodes), 'episódios vistos'),
-      tile(num(films), 'filmes vistos'),
+      tile(num(episodes), episodes === 1 ? 'episódio visto' : 'episódios vistos'),
+      tile(num(films), films === 1 ? 'filme visto' : 'filmes vistos'),
       tile(num(thisMonth), 'episódios marcados neste mês')] : []),
       readSum(false) ? tile(num(readSum(false)), 'capítulos lidos') : null,
       readSum(true) ? tile(num(readSum(true)), 'páginas de livro lidas') : null,
@@ -1040,6 +1055,7 @@ function render() {
   else $('otherView').replaceChildren(...{ soon: soonView, diary: diaryView, stats: statsView }[view]());
   if ($('titleDialog').open) renderTitle();
   if ($('printDialog').open) renderPrints();
+  if ($('recapDialog').open) renderRecap();
   const root = topDialog() || document;
   if (focused) [...root.querySelectorAll('[data-act]')].find((b) => b.dataset.act === focused)?.focus({ preventScroll: true });
 }
@@ -1678,6 +1694,7 @@ form.addEventListener('submit', (e) => {
   const wasDone = i.status === 'done';
   const now = formNow();
   const changed = (key) => now[key] !== formStart[key];
+  const seen = seenCount(i);
   if (!i.single && changed('place')) {
     i.season = int(form.season.value, 0, i.season);
     i.ep = int(form.ep.value, 0, i.ep);
@@ -1699,9 +1716,11 @@ form.addEventListener('submit', (e) => {
   if (fresh) chosen.push(allTags().find((t) => fold(t) === fold(fresh)) || fresh);
   if (changed('tags') || fresh) i.tags = [...new Set(chosen)];
   if (changed('status')) {
-    if (now.status === 'done' && !wasDone) finish(i);
+    if (now.status === 'done' && !wasDone) finish(i, true, seen);
     else i.status = now.status;
   }
+  // Andar pra frente por aqui também entra no diário.
+  if (changed('place') && !i.single && i.ep && i.status !== 'done' && seenCount(i) > seen) note(i, seen, i.season, i.ep);
   i.updated = Date.now();
   $('editDialog').close();
   commit(`${i.title} tá salvo`, before);

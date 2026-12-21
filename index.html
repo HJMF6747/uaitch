@@ -88,6 +88,28 @@
   </div>
 </dialog>
 
+<dialog id="recapDialog" aria-labelledby="recapTitle">
+  <div class="dialog-head">
+    <h2 id="recapTitle">Retrospectiva</h2>
+    <button type="button" class="close" data-close aria-label="Fechar">✕</button>
+  </div>
+  <div class="recap">
+    <div class="recap-side">
+      <canvas id="recapImage" width="1080" height="1920" role="img"></canvas>
+      <p id="recapEmpty" class="notice" hidden></p>
+      <button type="button" class="primary wide" id="recapShare"></button>
+      <label class="pick" id="recapNamesField"><input type="checkbox" id="recapNames" checked><span>Mostrar os nomes dos títulos</span></label>
+      <p class="hint" id="recapNote"></p>
+    </div>
+    <div class="recap-side">
+      <label class="field" id="recapYearField">Ano <select id="recapYear"></select></label>
+      <h3 id="recapAsk"></h3>
+      <p class="hint">O que cê marcou no app já vem ligado. Ligue o que viu antes de usar o Uaitch e desligue o que é de outro ano.</p>
+      <div id="recapList" class="recap-list" role="group" aria-labelledby="recapAsk"></div>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="addDialog" aria-labelledby="addTitle">
   <div class="dialog-head">
     <h2 id="addTitle">O que cê quer vê?</h2>
@@ -233,6 +255,7 @@
 <script src="notify.js"></script>
 <script src="import.js"></script>
 <script src="prints.js"></script>
+<script src="recap.js"></script>
 <script src="sync.js"></script>
 </body>
 </html>
